@@ -1,0 +1,564 @@
+# -*- coding: utf-8 -*-
+"""Zotero 文献库、PDF 批注、Obsidian 笔记。对三者都只读。例外有两处，都要点按钮才会动：new_note() 只新建笔记，zotero_import() 请 Zotero 自己导入。"""
+import datetime, html, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.parse, urllib.request, zlib
+from pathlib import Path
+
+WIN = os.name == "nt"
+if WIN:                                       # conda 环境没激活时，sqlite3 的 dll 要自己指路
+    _d = Path(sys.prefix) / "Library" / "bin"
+    if _d.is_dir():
+        os.add_dll_directory(str(_d))
+        os.environ["PATH"] = str(_d) + os.pathsep + os.environ.get("PATH", "")
+try:
+    import sqlite3
+except ImportError as _e:
+    sqlite3, NO_SQL = None, str(_e)
+
+
+class Missing(Exception):
+    pass
+
+
+# ---------- 找到它们在哪 ----------
+def zotero_dir(cfg):
+    return Path(cfg.get("zotero") or Path.home() / "Zotero")
+
+
+def vault_dir(cfg):
+    if cfg.get("vault"):
+        return Path(cfg["vault"])
+    try:                                      # Obsidian 自己记着有哪些库，取最近打开的
+        v = json.loads((Path(os.environ["APPDATA"]) / "obsidian" / "obsidian.json").read_text("utf-8"))["vaults"].values()
+        return Path(max(v, key=lambda x: (bool(x.get("open")), x.get("ts", 0)))["path"])
+    except (KeyError, OSError, ValueError):
+        return Path(r"D:\Obsidian")
+
+
+# ---------- Zotero ----------
+ANN = {1: "高亮", 2: "便签", 3: "图片", 4: "手写", 5: "下划线", 6: "文字"}
+FIELDS = "title date DOI url publicationTitle proceedingsTitle university volume issue pages abstractNote".split()
+
+
+def plain(h):
+    h = re.sub(r"<br\s*/?>|</(p|li|h\d|div)>", "\n", h or "")
+    return re.sub(r"\n\s*\n+", "\n", html.unescape(re.sub(r"<[^>]+>", "", h))).strip()
+
+
+def day(utc):
+    """Zotero 存的是 UTC，换成本地日期。"""
+    try:
+        return datetime.datetime.strptime(utc, "%Y-%m-%d %H:%M:%S").replace(tzinfo=datetime.timezone.utc).astimezone().date().isoformat()
+    except (TypeError, ValueError):
+        return ""
+
+
+MARKS = {"高亮", "下划线", "删除线"}
+
+
+class Zotero:
+    """把数据库复制一份再读，Zotero 开着也不影响，原文件一个字节都不动。"""
+
+    def __init__(self, cache):
+        self.cache, self.sig, self.data, self.ann, self.lock = cache, None, None, None, threading.Lock()
+
+    def load(self, base):
+        db = base / "zotero.sqlite"
+        if not db.is_file():
+            raise Missing("找不到 Zotero 文献库：%s" % base)
+        if not sqlite3:
+            raise Missing("Python 里的 sqlite3 用不了：" + NO_SQL)
+        with self.lock:
+            sig = self._sig(db)
+            if sig != self.sig:
+                for i in range(3):
+                    try:
+                        self.data = self._read(db, base)
+                        break
+                    except sqlite3.DatabaseError:     # 正好赶上 Zotero 在写，再复制一次
+                        if i == 2:
+                            raise
+                self.sig = sig
+            return self.data
+
+    @staticmethod
+    def _sig(db):
+        out = [str(db)]
+        for x in (db, Path(str(db) + "-wal")):
+            if x.exists():
+                s = x.stat()
+                out += [s.st_mtime_ns, s.st_size]
+        return out
+
+    def _read(self, db, base):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) if sys.version_info >= (3, 10) else tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "z.sqlite"
+            shutil.copyfile(db, t)
+            wal = Path(str(db) + "-wal")
+            if wal.exists():
+                shutil.copyfile(wal, str(t) + "-wal")
+            c = sqlite3.connect(str(t))
+            try:
+                return self._query(c, base)
+            finally:
+                c.close()
+
+    @staticmethod
+    def _query(c, base):
+        q = lambda s: c.execute(s).fetchall()
+        has = lambda t, f: any(r[1] == f for r in q("pragma table_info(%s)" % t))
+        live = "libraryID in (select libraryID from libraries where type<>'feed') and itemID not in (select itemID from deletedItems)"
+        items, ids = {}, {}
+        for i, k, t, a, m in q("select itemID,key,typeName,dateAdded,dateModified from items join itemTypes using(itemTypeID) "
+                               "where typeName not in ('attachment','note','annotation') and " + live):
+            ids[i] = items[k] = {"key": k, "type": t, "added": day(a), "mod": day(m), "au": [], "cols": [], "tags": [], "pdf": [], "notes": [], "ann": []}
+        for i, f, v in q("select itemID,fieldName,value from itemData join fields using(fieldID) join itemDataValues using(valueID) "
+                         "where fieldName in (%s)" % ",".join("'%s'" % f for f in FIELDS)):
+            if i in ids:
+                ids[i][f] = str(v)
+        for i, l, f in q("select itemID,lastName,firstName from itemCreators join creators using(creatorID) order by itemID,orderIndex"):
+            if i in ids:
+                ids[i]["au"].append(l + (", " + f if f else ""))
+        for i, n in q("select itemID,name from itemTags join tags using(tagID)"):
+            if i in ids:
+                ids[i]["tags"].append(n)
+        gone = "where collectionID not in (select collectionID from deletedCollections)" if q("select 1 from sqlite_master where name='deletedCollections'") else ""
+        cols = {i: {"key": k, "name": n, "up": p} for i, k, n, p in q("select collectionID,key,collectionName,parentCollectionID from collections " + gone)}
+        for o in cols.values():
+            o["up"] = cols[o["up"]]["key"] if o["up"] in cols else ""
+        for i, n in q("select itemID,collectionID from collectionItems"):
+            if i in ids and n in cols:
+                ids[i]["cols"].append(cols[n]["key"])
+        att = {}
+        last = "lastRead" if has("itemAttachments", "lastRead") else "null"
+        for i, k, up, path, lr in q("select itemID,key,parentItemID,path,%s from itemAttachments join items using(itemID) where contentType='application/pdf' and %s" % (last, live)):
+            path = str(path or "")
+            f = base / "storage" / k / path[8:] if path.startswith("storage:") else Path(path)
+            try:
+                st = f.stat() if path else None
+            except OSError:
+                st = None
+            a = {"key": k, "file": str(f), "here": bool(st), "t": round(st.st_mtime * 1000) if st else 0, "read": int(lr or 0) * 1000}
+            if up in ids:
+                ids[up]["pdf"].append(a)
+                att[i] = (ids[up], a)
+        for i, up, n in q("select itemID,parentItemID,note from itemNotes join items using(itemID) where " + live):
+            n = plain(n)
+            if up in ids and len(n) > 40:                  # 太短的多半是导入时留下的编号
+                ids[up]["notes"].append(n[:6000])
+        for up, t, x, s, p, m in q("select n.parentItemID,n.type,n.text,n.comment,n.pageLabel,i.dateModified from itemAnnotations n join items i using(itemID) where " + live + " order by n.sortIndex"):
+            if up in att:
+                o, a = att[up]
+                o["ann"].append({"page": p or "", "kind": ANN.get(t, "批注"), "quote": (x or "")[:2000], "text": (s or "")[:2000], "date": day(m), "pdf": a["key"]})
+        return {"items": items, "cols": list(cols.values())}
+
+    # PDF 里自带的批注：后台慢慢读一遍，结果按修改时间缓存
+    def notes_of(self, a):
+        if self.ann is None:
+            try:
+                self.ann = json.loads(self.cache.read_text("utf-8"))
+            except (OSError, ValueError):
+                self.ann = {}
+        old = self.ann.get(a["key"])
+        if old and old["t"] == a["t"]:
+            return old["l"]
+        try:
+            l = pdf_notes(Path(a["file"]))
+        except Exception:                                  # 个别 PDF 结构不规范，跳过它，不影响其他
+            l = []
+        was = {(x["page"], x["kind"], x["text"], x["date"]): x["q"] for x in (old or {}).get("l", []) if x.get("q")}
+        if was and [x for x in l if x["kind"] in MARKS] and len(l) == len(old["l"]):       # 只是改了别处，标出的原文不用重取
+            for x, y in zip(l, old["l"]):
+                if y.get("q") and all(x[k] == y[k] for k in ("page", "kind", "text", "date")):
+                    x["q"] = y["q"]
+        self.ann[a["key"]] = {"t": a["t"], "l": l}
+        return l
+
+    def save(self):
+        tmp = self.cache.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.ann, ensure_ascii=False), "utf-8")
+        os.replace(tmp, self.cache)
+
+    def marks(self, key):
+        """哪些批注是划线类的，还缺原文。"""
+        return [{"page": x["page"], "mark": x["kind"] in MARKS} for x in ((self.ann or {}).get(key) or {}).get("l", [])]
+
+    def quote(self, key, q):
+        l = ((self.ann or {}).get(key) or {}).get("l", [])
+        for i, t in q.items():
+            if str(i).isdigit() and int(i) < len(l):
+                l[int(i)]["q"] = str(t)[:1500]
+        self.save()
+
+    def sweep(self, base):
+        n = 0
+        for o in list(self.load(base)["items"].values()):
+            for a in o["pdf"]:
+                if a["here"] and (self.ann or {}).get(a["key"], {}).get("t") != a["t"]:
+                    self.notes_of(a)
+                    n += 1
+        if n:
+            self.save()
+        return n
+
+    def public(self, base):
+        """给网页的清单。PDF 批注没扫到的先不等。"""
+        d = self.load(base)
+        out = []
+        for o in d["items"].values():
+            o = dict(o, pdf=[{k: v for k, v in a.items() if k != "file"} for a in o["pdf"]], ann=list(o["ann"]))
+            for a in o["pdf"]:
+                o["ann"] += [dict(x, pdf=a["key"], quote=x.get("q", "")) for x in ((self.ann or {}).get(a["key"]) or {}).get("l", [])]
+                a["need"] = a["here"] and any(x["kind"] in MARKS and "q" not in x for x in ((self.ann or {}).get(a["key"]) or {}).get("l", []))
+            out.append(o)
+        return {"items": out, "cols": d["cols"], "dir": str(base)}
+
+
+def find_pdf(z, base, key):
+    for o in z.load(base)["items"].values():
+        for a in o["pdf"]:
+            if a["key"] == key:
+                return a
+    raise Missing("文献库里没有这个 PDF")
+
+
+def pdf_apps():
+    """电脑上装了哪些 PDF 软件（从 Windows 的“打开方式”里找）。"""
+    if not WIN:
+        return {}
+    import winreg
+    out = {}
+
+    def value(root, path, name=""):
+        try:
+            with winreg.OpenKey(root, path) as k:
+                return str(winreg.QueryValueEx(k, name)[0])
+        except OSError:
+            return ""
+
+    def names(root, path, vals):
+        r = []
+        try:
+            with winreg.OpenKey(root, path) as k:
+                for i in range(200):
+                    r.append(winreg.EnumValue(k, i)[0] if vals else winreg.EnumKey(k, i))
+        except OSError:
+            pass
+        return r
+    HK, CU = winreg.HKEY_CLASSES_ROOT, winreg.HKEY_CURRENT_USER
+    ids = names(HK, r".pdf\OpenWithProgids", True) + names(CU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\OpenWithProgids", True)
+    ids += ["Applications\\" + n for n in names(HK, "Applications", False) if re.search(r"pdf|acro|foxit|sumatra|zotero|知云|zhiyun|drawboard|okular", n, re.I)]
+    for i in ids:
+        m = re.match(r'\s*"([^"]+\.exe)"|\s*(\S+\.exe)', value(HK, i + r"\shell\open\command"), re.I)
+        exe = os.path.expandvars((m.group(1) or m.group(2)) if m else "")
+        if exe and os.path.isfile(exe):
+            out[Path(exe).stem] = exe
+    return out
+
+
+def launch(uri):
+    if WIN:
+        os.startfile(uri)
+    else:
+        subprocess.Popen(["xdg-open", uri])
+
+
+def open_paper(z, base, key, how, page, app):
+    if not re.fullmatch(r"[A-Z0-9]{8}", key):
+        raise Missing("文献编号不对")
+    if how == "select":
+        return launch("zotero://select/library/items/" + key)
+    a = find_pdf(z, base, key)
+    if app == "zotero":
+        return launch("zotero://open-pdf/library/items/%s%s" % (key, "?page=%d" % page if page else ""))
+    if not a["here"]:
+        raise Missing("这篇的 PDF 不在这台电脑上，请先在 Zotero 里下载")
+    exe = pdf_apps().get(app) if app else None
+    if not exe:
+        return launch(a["file"])
+    acro = page and re.search("acro", Path(exe).name, re.I)
+    subprocess.Popen([exe] + (["/A", "page=%d" % page] if acro else []) + [a["file"]])
+
+
+# ---------- 导入到 Zotero：交给正在运行的 Zotero 自己存，不直接改它的数据库 ----------
+ZPORT = 23119
+
+
+def zotero_import(text):
+    """把 RIS 或 BibTeX 交给 Zotero 的导入接口（浏览器插件用的也是它），返回导入了几篇。"""
+    if not text.strip():
+        raise Missing("文件是空的")
+    req = urllib.request.Request("http://127.0.0.1:%d/connector/import?session=%s" % (ZPORT, secrets.token_hex(8)), text.encode("utf-8"),
+                                 {"Content-Type": "application/x-research-info-systems", "X-Zotero-Connector-API-Version": "3", "User-Agent": "research-secretary"})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=90) as r:
+            got = json.loads(r.read() or b"[]")
+    except urllib.error.HTTPError as e:
+        raise Missing("Zotero 没认出这个文件，请确认是 RIS 或 BibTeX" if e.code == 400 else "Zotero 没有收下（%d），请直接在 Zotero 里导入" % e.code)
+    except OSError:
+        raise Missing("Zotero 没有打开。先打开 Zotero，再导入一次")
+    return len(got) if isinstance(got, list) else 1
+
+
+# ---------- PDF 批注 ----------
+PDF_KIND = {b"Highlight": "高亮", b"Underline": "下划线", b"Squiggly": "下划线", b"StrikeOut": "删除线", b"Text": "便签", b"FreeText": "文字"}
+
+
+def pdf_string(b, i):
+    """从 i 处读一个 PDF 字符串，返回文字。"""
+    while i < len(b) and b[i] in b" \r\n\t":
+        i += 1
+    if b[i:i + 1] == b"<":
+        h = re.sub(rb"[^0-9A-Fa-f]", b"", b[i + 1:b.find(b">", i)])
+        raw = bytes.fromhex((h + b"0" * (len(h) % 2)).decode())
+    elif b[i:i + 1] == b"(":
+        out, depth, i = bytearray(), 1, i + 1
+        while i < len(b):
+            c = b[i]
+            if c == 92:
+                m = re.match(rb"[0-7]{1,3}", b[i + 1:i + 4])
+                if m:
+                    out.append(int(m.group(), 8) & 255)
+                    i += 1 + len(m.group())
+                    continue
+                n = b[i + 1:i + 2]
+                if n == b"\r" and b[i + 2:i + 3] == b"\n":
+                    i += 1
+                out += {b"n": b"\n", b"r": b"\r", b"t": b"\t", b"b": b"", b"f": b"", b"\n": b"", b"\r": b""}.get(n, n)
+                i += 2
+                continue
+            depth += (c == 40) - (c == 41)
+            if not depth:
+                break
+            out.append(c)
+            i += 1
+        raw = bytes(out)
+    else:
+        return ""
+    if raw[:2] in (b"\xfe\xff", b"\xff\xfe"):
+        return raw.decode("utf-16", "replace")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
+
+
+def pdf_notes(p):
+    """读 PDF 里自带的批注（Acrobat、UPDF 等直接写进 PDF 的那种）：第几页、哪一类、写了什么。"""
+    b = p.read_bytes()
+    if b"/Encrypt" in b[-4096:]:
+        return []
+    obj = {}
+    for m in re.finditer(rb"(?<!\d)(\d{1,8})\s+\d{1,5}\s+obj\b", b):       # 后写的版本盖掉先写的
+        s = m.end()
+        e = b.find(b"endobj", s)
+        k = b.find(b"stream", s, e if e > 0 else len(b))
+        head = b[s:k if k > 0 else e]
+        obj[int(m.group(1))] = head
+        if k > 0 and re.search(rb"/Type\s*/ObjStm", head):
+            try:
+                d = zlib.decompressobj().decompress(b[k + 6:].lstrip(b"\r\n") if len(b) - k < 1000 else b[k + 6 + (2 if b[k + 6:k + 8] == b"\r\n" else 1):e])
+                n, first = (int(re.search(rb"/%s\s+(\d+)" % x, head).group(1)) for x in (b"N", b"First"))
+                nums = [int(x) for x in d[:first].split()[:2 * n]]
+                off = nums[1::2] + [len(d) - first]
+                for i, num in enumerate(nums[::2]):
+                    obj[num] = d[first + off[i]:first + off[i + 1]]
+            except (zlib.error, AttributeError, ValueError, IndexError):
+                pass
+    ref = lambda key, o: [int(x) for x in re.findall(rb"(\d+)\s+\d+\s+R", (re.search(rb"/%s\s*(\[[^\]]*\]|\d+\s+\d+\s+R)" % key, o) or [b"", b""])[1])]
+    pages, seen = [], set()
+
+    def walk(n):
+        o = obj.get(n, b"")
+        if n in seen:
+            return
+        seen.add(n)
+        if re.search(rb"/Type\s*/Pages\b", o):
+            for k in ref(b"Kids", o):
+                walk(k)
+        elif re.search(rb"/Type\s*/Page\b", o):
+            pages.append(n)
+    cat = [n for n, o in obj.items() if re.search(rb"/Type\s*/Catalog\b", o)]
+    for n in cat[-1:]:
+        for k in ref(b"Pages", obj[n]):
+            walk(k)
+    out = []
+    for i, n in enumerate(pages, 1):
+        a = ref(b"Annots", obj[n])
+        if len(a) == 1 and not re.search(rb"/Subtype", obj.get(a[0], b"")):
+            a = [int(x) for x in re.findall(rb"(\d+)\s+\d+\s+R", obj.get(a[0], b""))]
+        for x in a:
+            o = obj.get(x, b"")
+            m = re.search(rb"/Subtype\s*/(\w+)", o)
+            if not m or m.group(1) not in PDF_KIND:
+                continue
+            c = re.search(rb"/Contents\s*(?=[(<])", o)
+            d = re.search(rb"/(?:M|CreationDate)\s*\(D:(\d{8})", o)
+            t = d.group(1).decode() if d else ""
+            out.append({"page": i, "kind": PDF_KIND[m.group(1)], "text": pdf_string(o, c.end()).replace("\r", "\n").strip()[:2000] if c else "",
+                        "date": "%s-%s-%s" % (t[:4], t[4:6], t[6:]) if t else ""})
+    return out[:500]
+
+
+# ---------- Obsidian ----------
+class Vault:
+    def __init__(self):
+        self.mem, self.lock = {}, threading.Lock()
+
+    def index(self, base):
+        if not base.is_dir():
+            raise Missing("找不到 Obsidian 库：%s" % base)
+        out, seen = [], set()
+        with self.lock:
+            for top, dirs, files in os.walk(base):
+                dirs[:] = [d for d in dirs if d[0] != "." and d != "node_modules"]
+                for f in files:
+                    if not f.lower().endswith(".md"):
+                        continue
+                    p = Path(top) / f
+                    try:
+                        st = p.stat()
+                        rel = p.relative_to(base).as_posix()
+                        seen.add(rel)
+                        o = self.mem.get(rel)
+                        if not o or o["t"] != round(st.st_mtime * 1000) or o["s"] != st.st_size:
+                            o = self.mem[rel] = dict(self.parse(p.read_bytes()[:1_500_000].decode("utf-8", "replace")), p=rel, t=round(st.st_mtime * 1000), s=st.st_size)
+                        out.append(o)
+                    except OSError:
+                        pass
+            for k in set(self.mem) - seen:
+                del self.mem[k]
+        out.sort(key=lambda o: -o["t"])
+        return {"dir": str(base), "notes": out, "daily": self.daily(out)}
+
+    @staticmethod
+    def parse(s):
+        s = s.lstrip("\ufeff").replace("\r\n", "\n")
+        fm, body = {}, s
+        m = re.match(r"---\n(.*?)\n---\s*(\n|$)", s, re.S)
+        if m:
+            body, key = s[m.end():], ""
+            for line in m.group(1).split("\n"):
+                a = re.match(r"([\w\u4e00-\u9fff -]+):\s*(.*)", line)
+                b = re.match(r"\s*-\s+(.+)", line)
+                if a:
+                    key = a.group(1).strip()
+                    fm[key] = a.group(2).strip().strip("\"'")
+                elif b and key:
+                    fm[key] = (fm.get(key, "") + "," + b.group(1).strip().strip("\"'")).strip(",")
+        code = re.sub(r"```.*?(```|$)", "", body, flags=re.S)
+        h = re.search(r"^#\s+(.+)", code, re.M)
+        doi = re.search(r"10\.\d{4,9}/[^\s\"'<>，。；）)\]]+", fm.get("source", "") + " " + fm.get("doi", "") + (" " + body[:1500] if "文献" in fm.get("type", "") or fm.get("type") == "literature" else ""))
+        text = re.sub(r"^\s*(#.*|>.*|---.*)$", "", code, flags=re.M)
+        text = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", re.sub(r"[*`]|!\[.*?\]\(.*?\)", "", text))
+        todo = [t.strip()[:300] for t in re.findall(r"^[ \t]*[-*][ \t]+\[ \][ \t]+(\S.*)$", code, re.M)]
+        return {"title": (h.group(1).strip() if h else "")[:160], "type": fm.get("type", ""), "status": fm.get("status", ""), "topic": fm.get("topic", ""),
+                "tags": [x for x in re.split(r"[,\s\[\]]+", fm.get("tags", "")) if x][:12], "doi": doi.group(0).rstrip(".,;").lower() if doi else "",
+                "links": sorted(set(x.strip().split("/")[-1] for x in re.findall(r"\[\[([^\]|#^]+)", s)) - {""})[:200],
+                "todo": todo[:40], "lead": re.sub(r"\s+", " ", text).strip()[:180]}
+
+    @staticmethod
+    def daily(notes):
+        """日志放在哪个文件夹：最近一篇 YYYYMMDD.md（或 YYYY-MM-DD.md）所在的地方。"""
+        d = [(re.sub("-", "", m.group(2)), m.group(1), "-" in m.group(2)) for m in (re.fullmatch(r"(?:(.*)/)?(\d{8}|\d{4}-\d\d-\d\d)\.md", o["p"]) for o in notes) if m]
+        if not d:
+            return None
+        n, folder, dash = max(d, key=lambda x: x[0])
+        return {"dir": folder or "", "last": n, "dash": dash}
+
+
+def inside(base, rel):
+    rel = str(rel or "").replace("\\", "/")
+    p = (base / rel).resolve()
+    if ":" in rel or rel.startswith("/") or any(x[:1] == "." for x in rel.split("/")) or base.resolve() not in p.parents:
+        raise Missing("只能读 Obsidian 库里的笔记")
+    return p
+
+
+def read_note(base, rel):
+    p = inside(base, rel)
+    if p.suffix.lower() != ".md" or not p.is_file():
+        raise Missing("这篇笔记已经移走或改名了")
+    return p.read_bytes()[:1_500_000].decode("utf-8-sig", "replace").replace("\r\n", "\n")
+
+
+def open_note(base, rel):
+    p = inside(base, rel)
+    if not p.is_file():
+        raise Missing("这篇笔记已经移走或改名了")
+    launch("obsidian://open?path=" + urllib.parse.quote(str(p), safe=""))
+
+
+def new_note(vault, base, kind, name, text):
+    """只新建。同名的已经有了就停下，绝不覆盖。"""
+    notes = vault.index(base)
+    if kind == "daily":
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d", name):
+            raise Missing("日期不对")
+        d = notes["daily"] or {"dir": "日志记录", "dash": False}
+        rel = d["dir"] + "/" + (name if d["dash"] else name.replace("-", ""))
+    else:
+        c = {}
+        for o in notes["notes"]:
+            if o["p"].split("/")[-1].startswith("LIT_"):
+                f = o["p"].rpartition("/")[0]
+                c[f] = c.get(f, 0) + 1
+        rel = (max(c, key=c.get) if c else "文献笔记") + "/" + re.sub(r'[\\/:*?"<>|\r\n#^\[\]]', "", name)[:80]
+    rel = rel.lstrip("/") + ".md"
+    p = inside(base, rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with p.open("x", encoding="utf-8", newline="\n") as h:
+            h.write(text)
+    except FileExistsError:
+        raise Missing("Obsidian 里已经有 %s，没有改动它" % rel)
+    return rel
+
+
+# ---------- 给 Claude 用的只读工具 ----------
+def tools(z, zbase, vault, vbase):
+    def papers(a):
+        w = str(a.get("query", "")).lower().split()
+        hit = []
+        for o in z.load(zbase)["items"].values():
+            s = " ".join([o.get("title", ""), " ".join(o["au"]), o.get("date", "")[:4], o.get("publicationTitle", ""), " ".join(o["tags"]), o.get("abstractNote", "")]).lower()
+            if all(x in s for x in w):
+                hit.append(o)
+        hit.sort(key=lambda o: o.get("date", ""), reverse=True)
+        return "\n".join("%s | %s | %s %s | %s" % (o["key"], o.get("title", ""), (o["au"] or [""])[0], o.get("date", "")[:4], o.get("publicationTitle", "")) for o in hit[:40]) or "没有找到"
+
+    def paper(a):
+        o = z.load(zbase)["items"].get(str(a.get("key")))
+        if not o:
+            raise Missing("没有这篇文献")
+        s = max(0, int(a.get("start") or 0))
+        full = ""
+        for x in o["pdf"]:
+            f = Path(x["file"]).parent / ".zotero-ft-cache"
+            if f.is_file():
+                full = f.read_text("utf-8", "replace")
+                break
+        out = full[s:s + 12000]
+        if not s:
+            ann = o["ann"] + [n for x in o["pdf"] if x["here"] for n in z.notes_of(x)]
+            out = "\n".join([o.get("title", ""), "; ".join(o["au"][:8]), "%s %s %s" % (o.get("publicationTitle", ""), o.get("date", ""), o.get("DOI", "")), "摘要：" + o.get("abstractNote", "无"),
+                             "用户的批注：\n" + ("\n".join("p.%s %s %s" % (n["page"], n.get("quote") or n.get("q", ""), n["text"]) for n in ann if n.get("quote") or n.get("q") or n["text"])[:5000] or "无"),
+                             "用户的 Zotero 笔记：\n" + ("\n".join(o["notes"])[:3000] or "无"), "全文：" + (out[:8000] or "没有")])
+        return out + ("\n……全文 %d 字符，可以换一个 start 接着读" % len(full) if len(full) > s + 8000 else "")
+
+    def notes(a):
+        w = str(a.get("query", "")).lower().split()
+        hit = []
+        for o in vault.index(vbase)["notes"]:
+            s = (o["p"] + " " + o["title"] + " " + " ".join(o["tags"]) + " " + o["lead"]).lower()
+            if all(x in s for x in w):
+                hit.append(o)
+        return "\n".join("%s | %s | %s" % (o["p"], o["title"], datetime.date.fromtimestamp(o["t"] / 1000)) for o in hit[:40]) or "没有找到"
+
+    def note(a):
+        t, s = read_note(vbase, a.get("path")), max(0, int(a.get("start") or 0))
+        return t[s:s + 12000] + ("\n……全文 %d 字符" % len(t) if len(t) > s + 12000 else "")
+    S = lambda **k: {"type": "object", "properties": {n: {"type": t} for n, t in k.items()}, "required": [list(k)[0]]}
+    return {"search_papers": (papers, "在用户的 Zotero 文献库里按关键词查文献（题目、作者、年份、期刊、标签、摘要，英文文献用英文词），返回 key、题目、作者、期刊。多个词都要匹配。", S(query="string")),
+            "read_paper": (paper, "读一篇文献：题录、摘要、用户的批注和笔记、PDF 全文文字。key 来自 search_papers，start 是全文的起始字符。", S(key="string", start="integer")),
+            "search_notes": (notes, "在用户的 Obsidian 库里按关键词查笔记（路径、标题、标签、开头），返回相对路径，最近改过的在前。", S(query="string")),
+            "read_note": (note, "读一篇 Obsidian 笔记。path 来自 search_notes。", S(path="string", start="integer"))}
