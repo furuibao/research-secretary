@@ -1,7 +1,7 @@
 /* 桌面窗口：启动自带的本地服务，在自己的窗口里打开，关掉窗口就存好退出，不留后台程序 */
 const {app,BrowserWindow,Menu,dialog,ipcMain,nativeTheme,screen,session,shell}=require('electron');
 const {spawn}=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');
-const WIN=process.platform==='win32',ID='furuibao.ResearchSecretary',NAME='科研管理系统',BG={light:'#f7f7f6',dark:'#1f1f1e'};
+const WIN=process.platform==='win32',ID='furuibao.ResearchSecretary',NAME='科研管理系统',BG={light:'#f1f1f1',dark:'#1a1a1a'};
 const core=[path.join(process.resourcesPath,'core'),path.join(__dirname,'..')].find(d=>fs.existsSync(path.join(d,'server.py')));
 const home=process.env.RS_WINDOW||path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'.local','share'),'ResearchSecretary','window');
 const bye=process.argv.includes('--quit');
@@ -30,7 +30,7 @@ function serve(){return new Promise((ok,no)=>{let out='',err='',done=false;const
 const F=path.join(home,'window.json'),load=()=>{try{return JSON.parse(fs.readFileSync(F,'utf8'))}catch{return{}}};let st=load();
 function keep(){if(!win||win.isDestroyed())return;st={...st,...win.getNormalBounds(),max:win.isMaximized()};try{fs.mkdirSync(home,{recursive:true});fs.writeFileSync(F,JSON.stringify(st))}catch{}}
 const seen=b=>b.width&&screen.getAllDisplays().some(({workArea:a})=>b.x<a.x+a.width-80&&b.x+b.width>a.x+80&&b.y>=a.y-10&&b.y<a.y+a.height-60);
-const lid=w=>({color:'rgba(0,0,0,0)',symbolColor:w?'#ffffff':'#3d3d3d',height:46});   // 窗口按钮直接叠在页面上
+const lid=w=>({color:'rgba(0,0,0,0)',symbolColor:w?'#ffffff':'#3d3d3d',height:40});   // 最上面 40 高的一层只放名称和窗口按钮，见 app.css 的 --tb
 const wait=()=>{const d=nativeTheme.shouldUseDarkColors;return'data:text/html;charset=utf-8,'+encodeURIComponent(`<title>${st.name||NAME}</title><body style="margin:0;height:100vh;display:grid;place-items:center;background:${d?BG.dark:BG.light}"><style>i{width:26px;height:26px;border:3px solid ${d?'#444':'#ddd'};border-top-color:#3f8f5f;border-radius:50%;animation:r .9s linear infinite}@keyframes r{to{transform:rotate(1turn)}}</style><i></i>`)};
 const mine=u=>!!url&&u.startsWith(url),out=u=>{if(/^(https?|mailto|zotero|obsidian):/i.test(u))shell.openExternal(u)};
 async function start(){

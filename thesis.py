@@ -405,6 +405,7 @@ class Lib:
                     return {"wrote": False}
                 if fm.get("sig") != h(body):
                     stash(keep, p)
+            p.parent.mkdir(exist_ok=True)
             put(p, ("---\ntype: 目录\nsource: 工作台\nsig: %s\n---\n%s" % (h(text), text)).encode("utf-8"))
         return {"wrote": True}
 
