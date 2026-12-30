@@ -13,7 +13,7 @@ import base64, datetime, hashlib, html, json, mimetypes, os, queue, re, secrets,
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import ai, folders, library, repo, sync, taskicon, thesis
+import ai, files, folders, library, repo, sync, taskicon, thesis
 
 # ---------- 可以改的设置 ----------
 PORT = 8790                 # 被别的程序占用时会自动往后找
@@ -38,12 +38,12 @@ ZOT, VAULT, THES = library.Zotero(DATA / "pdf_notes.json"), library.Vault(), the
 BOX = ai.Box(DATA / "ai.json")
 ZTAG = library.ZoteroTags(DATA / "zotero_key.json", DATA / "zotero标签记录.jsonl")
 KIND = {}
-for _k, _v in {"写作": "docx doc tex", "笔记": "md txt", "代码": "py js r ipynb m jl", "图": "png svg tiff jpg",
-               "结果": "csv xlsx parquet", "汇报": "pptx", "文献与 PDF": "pdf ris bib"}.items():
+for _k, _v in {"写作": "docx doc tex", "笔记": "md txt", "代码": "py js r rmd qmd ipynb m jl sh sql yaml yml toml", "图": "png svg tif tiff jpg jpeg gif webp bmp",
+               "结果": "csv tsv xls xlsx parquet", "汇报": "ppt pptx", "文献与 PDF": "pdf ris bib"}.items():
     for _e in _v.split():
         KIND[_e] = _k
 # 直接打开是安全的类型；其余（比如 .py、.js 双击会运行）只在资源管理器里定位
-OPENABLE = set("docx doc xlsx csv pptx pdf png jpg svg tiff md txt tex bib ris".split())
+OPENABLE = set("docx doc docm xlsx xls csv tsv pptx ppt pdf png jpg jpeg gif webp bmp svg tif tiff md txt log tex bib ris yaml yml toml json geojson".split())
 SKIP = "data,shared_data,sample_data,node_modules,__pycache__,envs,venv,env,site-packages,cache,temp,tmp,$RECYCLE.BIN"
 
 
@@ -185,7 +185,7 @@ class Store:
                 "name": c.get("name") or NAME}
 
 
-# ---------- 研究文件夹（只读） ----------
+# ---------- 研究文件夹 ----------
 EXTRA = {}          # 论文单独选的、在研究文件夹外面的文件夹：{名称: 完整路径}，路径的第一段是名称
 
 
@@ -316,13 +316,15 @@ def git_info(root, rel):
     return out
 
 
-def open_path(root, rel):
-    p = inside(root, rel)
+def open_path(p, how=""):
+    """how：空是默认程序，with 是由用户选程序，show 是在文件夹里定位。会运行的类型（.py、.js）不直接打开。"""
     if not p.exists():
         raise Problem("文件已移动或重命名", "ENOENT")
     if not WIN:
-        subprocess.Popen(["xdg-open", str(p)])
-    elif p.is_dir() or ext(p.name) in OPENABLE:
+        subprocess.Popen(["xdg-open", str(p.parent if how == "show" else p)])
+    elif how == "with" and p.is_file():
+        subprocess.Popen('rundll32.exe shell32.dll,OpenAs_RunDLL %s' % p)
+    elif how != "show" and (p.is_dir() or ext(p.name) in OPENABLE):
         os.startfile(str(p))
     else:
         subprocess.Popen('explorer /select,"%s"' % p)
@@ -438,7 +440,7 @@ UP = DATA / "files"
 PICS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
 
 
-FIGU = {}
+FIGU, TRASH = {}, {}
 
 
 def fail(m):
@@ -1000,7 +1002,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         for k, v in {"Content-Type": kind, "Content-Length": str(len(body)), "Cache-Control": "no-store",
                      "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
-                     "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"}.items():
+                     "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'"}.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
@@ -1053,6 +1055,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Problem as e:
             self.send(400, {"error": str(e), "code": e.code})
+        except files.FileError as e:
+            self.send(400, {"error": str(e), "code": e.code})
         except ai.AiError as e:
             self.send(400, {"error": str(e), "code": e.code})
         except repo.GitError as e:
@@ -1076,6 +1080,21 @@ class Handler(BaseHTTPRequestHandler):
         kind = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".html": "text/html", ".woff2": "font/woff2"}.get(p.suffix)
         self.send(200, b, kind + "; charset=utf-8" if kind and kind[:4] == "text" else kind if kind else mimetypes.guess_type(p.name)[0] or "application/octet-stream")
 
+    @staticmethod
+    def file(cfg, b, write=False):
+        """w 说明是哪里的文件：空是研究文件夹，z 是 Zotero 里的 PDF，u 是对话里的附件（这两种只能看）。"""
+        w = b.get("w") or ""
+        if w and write:
+            raise Problem("此文件不能修改")
+        if w == "u":
+            return up_file(b.get("path"))
+        if w == "z":
+            a = library.find_pdf(ZOT, library.zotero_dir(cfg), str(b.get("path") or ""))
+            if not a["here"]:
+                raise Problem("本机无此 PDF，请先在 Zotero 中下载")
+            return Path(a["file"])
+        return inside(cfg["root"], b.get("path"))
+
     def get(self, path, q):
         st = self.server.store
         cfg = st.cfg()
@@ -1089,6 +1108,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, repo.Repo(git_exe(), inside(cfg["root"], q.get("dir"))).detail())
         elif path == "/api/read":
             self.send(200, inside(cfg["root"], q.get("path")).read_bytes(), "application/octet-stream")
+        elif path == "/api/fview":                    # 在应用里预览
+            self.send(200, files.view(self.file(cfg, q), int(q.get("sheet") or 0)))
+        elif path == "/api/fraw":
+            p = self.file(cfg, q)
+            self.send(200, *(files.part(p, q["part"]) if q.get("part") else files.raw(p)))
         elif path == "/api/comments":
             self.send(200, comments(inside(cfg["root"], q.get("path"))))
         elif path == "/api/zotero":
@@ -1191,8 +1215,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/db":
             self.send(200, st.change(b.get("op"), b.get("path"), b.get("data")))
         elif path == "/api/open":
-            open_path(cfg["root"], b.get("path"))
+            open_path(self.file(cfg, b), str(b.get("how") or ""))
             self.send(200, {})
+        elif path == "/api/fsave":                    # 以下四个只在用户点了保存、新增、重命名、移到回收站时才会走到
+            self.send(200, files.save(self.file(cfg, b, True), b.get("text"), b.get("sig"), DATA / "文件备份", bool(b.get("force"))))
+        elif path == "/api/fnew":
+            d = "" if b.get("dir") in (None, ".") else str(b["dir"]).replace("\\", "/").strip("/")
+            p = files.create(self.file(cfg, {"path": d}, True), b.get("name"))
+            self.send(200, {"p": d + "/" * bool(d) + p.name})
+        elif path == "/api/frename":
+            p, (d, x, _) = files.rename(self.file(cfg, b, True), b.get("name")), str(b.get("path")).replace("\\", "/").rpartition("/")
+            self.send(200, {"p": d + x + p.name})
+        elif path == "/api/ftrash":
+            if b.get("undo"):
+                files.restore(*(TRASH.pop(b["undo"], None) or fail("无法撤销，请从回收站还原")))
+                self.send(200, {})
+            else:
+                p = self.file(cfg, b, True)
+                f = files.trash(p, DATA / "文件备份")
+                k = secrets.token_hex(8) if f else ""
+                if f:
+                    TRASH[k] = (f, p)
+                self.send(200, {"undo": k})
         elif path == "/api/git":                      # 只有点了按钮才会走到这里
             g, op = repo.Repo(git_exe(), inside(cfg["root"], b.get("dir"))), b.get("op")
             if op == "diff":
@@ -1345,7 +1389,7 @@ def shortcut(folder, remove=False):
     print("好了")
 
 
-CODE = [APP / "ai.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "server.py"]
+CODE = [APP / "ai.py", APP / "files.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "server.py"]
 
 
 def stamp():

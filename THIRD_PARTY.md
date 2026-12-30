@@ -2,6 +2,7 @@
 
 - Installer only: Electron, MIT, see `LICENSE.electron.txt` and `LICENSES.chromium.html` in the install folder; CPython, PSF License, see `resources/core/python/LICENSE.txt`
 - `web/pdfjs/`: PDF.js, Apache 2.0, see `web/pdfjs/LICENSE` and `web/pdfjs/cmaps/LICENSE`
+- `web/viewer/`: CodeMirror, docx-preview, UTIF2, JSZip and their dependencies, see `web/viewer/LICENSES.txt`
 - `图标/`: Fluent Emoji, MIT, see `图标/LICENSE_FluentEmoji.txt`
 
 ## Three.js r170 (`web/three.min.js`)

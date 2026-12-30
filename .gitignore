@@ -3,3 +3,4 @@ __pycache__/
 旧版本/
 dist/
 installed
+node_modules/

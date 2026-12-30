@@ -2,7 +2,7 @@
 
 A local app that keeps a graduate student's or researcher's work in one place: papers and projects, the dissertation, tasks, milestones, literature, notes, daily logs and weekly reviews. It reads the files you already have and turns them into progress. The interface is in Chinese.
 
-Current version: 1.3 (2026-12-30). See [更新说明.md](更新说明.md) for changes.
+Current version: 1.4 (2026-12-30). See [更新说明.md](更新说明.md) for changes.
 
 ## Modules
 
@@ -47,7 +47,7 @@ See [使用说明.md](使用说明.md) for daily use and [部署说明.md](部�
 ## Privacy
 
 - The server listens on `127.0.0.1` only, and records stay on your computer (`%LOCALAPPDATA%\ResearchSecretary` when installed, `data/` when run from source, which Git ignores).
-- Research files are only read. Tag edits are written by Zotero itself through its local interface.
+- Research files change only when you click Save, Add, Rename or Move to Recycle Bin in the file viewer. The previous content is backed up first. Tag edits are written by Zotero itself through its local interface.
 - Obsidian notes and the dissertation folder change only where you edit in the app. The previous content is kept in `data/` first. Progress and the chapter outline are also written to the dissertation folder automatically; you can turn progress updates off in Settings.
 - Commits and pushes happen when you click.
 - AI features send the relevant text to the service you connect; local models keep it on your computer. API keys are encrypted with Windows DPAPI and are never synced, logged or committed.
