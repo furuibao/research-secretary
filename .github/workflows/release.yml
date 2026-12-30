@@ -1,0 +1,29 @@
+# 推送版本标签（如 v1.3）后自动打包，并把安装包放到 Releases
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag: {description: '已有的标签，如 v1.3', required: true}
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ inputs.tag || github.ref }}'}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+      - run: sh installer/build.sh
+      - name: 核对版本号并发布
+        run: |
+          V="${TAG#v}"; F="dist/research-secretary-$V-setup.exe"; test -f "$F"
+          (cd dist && sha256sum "research-secretary-$V-setup.exe" > SHA256.txt)
+          awk -v v="$V" 'index($0,"## " v "（")==1{p=1;next} /^## /{p=0} p' 更新说明.md > notes.md
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "科研管理系统 $V" --notes-file notes.md
+          gh release upload "$TAG" "$F" dist/SHA256.txt --clobber
