@@ -82,7 +82,7 @@ def keep(ico, titles, log=lambda *a: None):
 
 if __name__ == "__main__":
     from pathlib import Path
-    names = [a for a in sys.argv[1:] if not a.startswith("--")] or ["我的科研管理系统"]
+    names = [a for a in sys.argv[1:] if not a.startswith("--")] or ["科研管理系统"]
     k = Icons(Path(__file__).resolve().parent / "web" / "icon.ico", lambda: names)
     for h in k.windows():
         print("窗口", h, "缩放", k.u.GetDpiForWindow(h), "现在的图标", k.ask(h, GETICON, BIG), k.ask(h, GETICON, SMALL))

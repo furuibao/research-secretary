@@ -6,8 +6,6 @@ set "D=%USERPROFILE%\anaconda3\envs\research"
 if exist "%D%\python.exe" goto found
 set "D=%USERPROFILE%\anaconda3"
 if exist "%D%\python.exe" goto found
-set "D=%USERPROFILE%\anaconda3"
-if exist "%D%\python.exe" goto found
 set "D=%USERPROFILE%\miniconda3"
 if exist "%D%\python.exe" goto found
 where py >nul 2>nul

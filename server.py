@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""我的科研管理系统：本地服务。只用 Python 标准库，3.8 以上都能运行。
+"""科研管理系统：本地服务。只用 Python 标准库，3.8 以上都能运行。
 
   python server.py              启动并打开窗口
   python server.py --shortcut   在桌面放一个快捷方式
@@ -13,26 +13,29 @@ import base64, datetime, hashlib, html, json, mimetypes, os, queue, re, secrets,
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import library, repo, sync, taskicon, thesis
+import ai, folders, library, repo, sync, taskicon, thesis
 
 # ---------- 可以改的设置 ----------
-PORT = 8765                 # 被别的程序占用时会自动往后找
-AI_MODEL = ""               # 留空就用你账号的默认模型；也可以填 "sonnet"、"opus"、"haiku"
+PORT = 8790                 # 被别的程序占用时会自动往后找
 AI_TIMEOUT = 600            # 一次 AI 请求最多等多少秒
 IDLE = 120                  # 所有窗口关掉多少秒后自动退出
 KEEP_BACKUPS = 60           # 保留多少天的备份
-DEFAULT_ROOT = r"D:\research"
 
 APP = Path(__file__).resolve().parent
-WEB, DATA = APP / "web", APP / "data"
-DB_FILE, SEED = DATA / "secretary.json", APP / "seed.json"
+WEB = APP / "web"
 WIN = os.name == "nt"
+# 用安装包装的：程序和记录分开放，升级、卸载都碰不到记录。直接用源码时，记录在程序旁边的 data 里
+INSTALLED = (APP / "installed").is_file()
+DATA = Path(os.environ.get("RS_DATA") or (Path(os.environ["LOCALAPPDATA"]) / "ResearchSecretary" / "data" if INSTALLED and WIN else APP / "data"))
+APP_ID = "research-secretary-app"
+DB_FILE, SEED = DATA / "secretary.json", APP / "seed.json"
 HIDE = {"creationflags": 0x08000000} if WIN else {}      # 不弹黑窗口
 # 应用文件夹被整个删掉或替换时，还能从这里找回来
 SAFE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "research_secretary_backup" / hashlib.sha1(os.path.normcase(str(APP)).encode()).hexdigest()[:8]
 TOKEN = secrets.token_urlsafe(24)
-NAME = "我的科研管理系统"     # 默认名字，在“设置”里可以改
+NAME = "科研管理系统"     # 默认名字，在“设置”里可以改
 ZOT, VAULT, THES = library.Zotero(DATA / "pdf_notes.json"), library.Vault(), thesis.Lib()
+BOX = ai.Box(DATA / "ai.json")
 ZTAG = library.ZoteroTags(DATA / "zotero_key.json", DATA / "zotero标签记录.jsonl")
 KIND = {}
 for _k, _v in {"写作": "docx doc tex", "笔记": "md txt", "代码": "py js r ipynb m jl", "图": "png svg tiff jpg",
@@ -46,7 +49,7 @@ SKIP = "data,shared_data,sample_data,node_modules,__pycache__,envs,venv,env,site
 
 def log(*a):
     try:
-        DATA.mkdir(exist_ok=True)
+        DATA.mkdir(parents=True, exist_ok=True)
         f = DATA / "log.txt"
         if f.exists() and f.stat().st_size > 1_000_000:
             f.write_text("", "utf-8")
@@ -68,7 +71,7 @@ class Store:
 
     def __init__(self):
         self.lock, self.subs = threading.RLock(), []
-        DATA.mkdir(exist_ok=True)
+        DATA.mkdir(parents=True, exist_ok=True)
         self.fresh = not DB_FILE.exists()
         self.docs = self._load()
         self.sync = sync.Sync(self, DATA, SEED, self.fresh)
@@ -174,14 +177,25 @@ class Store:
             return {"path": path, "data": new.get(path)}
 
     def cfg(self):
+        global EXTRA
         c = self.docs.get("meta/cfg") or {}
-        return {"root": c.get("root") or DEFAULT_ROOT, "skip": c.get("skip", SKIP), "zotero": c.get("zotero") or "", "vault": c.get("vault") or "", "thesis": c.get("thesis") or "", "pdf": c.get("pdf") or "", "sync": c.get("sync") or "",
+        x = c.get("ext")
+        EXTRA = {str(k): str(v) for k, v in x.items() if k and v} if isinstance(x, dict) else {}
+        return {"root": c.get("root") or "", "skip": c.get("skip", SKIP), "zotero": c.get("zotero") or "", "vault": c.get("vault") or "", "thesis": c.get("thesis") or "", "pdf": c.get("pdf") or "", "sync": c.get("sync") or "",
                 "name": c.get("name") or NAME}
 
 
 # ---------- 研究文件夹（只读） ----------
+EXTRA = {}          # 论文单独选的、在研究文件夹外面的文件夹：{名称: 完整路径}，路径的第一段是名称
+
+
 def inside(root, rel):
-    """把相对路径变成绝对路径，不许跑到研究文件夹外面。"""
+    """把相对路径变成绝对路径，不许跑到研究文件夹和论文文件夹外面。"""
+    one, _, rest = str(rel or "").replace("\\", "/").partition("/")
+    if one in EXTRA:
+        root, rel = EXTRA[one], rest
+    if not root:
+        raise Problem("未选择研究文件夹", "noroot")
     base = Path(root).resolve()
     rel = str(rel or "").replace("\\", "/")
     if rel.startswith("/") or ":" in rel or ".." in rel.split("/"):
@@ -204,10 +218,13 @@ def kind(rel):
 
 
 def scan(root, skip):
-    if not os.path.isdir(root):
+    more = dict(EXTRA)
+    if not root and not more:
+        raise Problem("未选择研究文件夹", "noroot")
+    if root and not os.path.isdir(root):
         raise Problem("未找到 " + str(root), "not_found")
     sk = {s.strip().lower() for s in re.split(r"[,，\n]", skip) if s.strip()}
-    files, repos, bad, full, stack, me = [], [], 0, True, [("", str(root))], os.path.normcase(str(APP))
+    files, repos, bad, full, stack, me = [], [], 0, True, [*([("", str(root))] if root else []), *more.items()], os.path.normcase(str(APP))
     while stack:
         rel, path = stack.pop()
         try:
@@ -309,6 +326,27 @@ def open_path(root, rel):
         os.startfile(str(p))
     else:
         subprocess.Popen('explorer /select,"%s"' % p)
+
+
+DRAFT = {}
+
+
+def drafts(root, rel):
+    """稿件的标题结构：[{h 标题, l 级别, n 字数}]，再加批注数和有没有修订痕迹。没改过的文件用上次的结果。"""
+    try:
+        p = inside(root, rel)
+        if ext(p.name) != "docx":
+            return None
+        st = p.stat()
+        k = (str(p), st.st_mtime_ns, st.st_size)
+        if k not in DRAFT:
+            if st.st_size > 100_000_000:
+                return None
+            DRAFT[k] = library.outline(p)
+        return DRAFT[k]
+    except (Problem, OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+        log("读稿件", repr(e)[:200])
+        return None
 
 
 def save_report(root, name, text):
@@ -485,10 +523,43 @@ TOOLS = [
 
 TOOLS.append({"name": "read_upload", "description": "接着读用户在对话里上传的文件的文字。id 是对话里给出的文件编号，start 是起始字符。每次最多 20000 字符。",
               "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "start": {"type": "integer"}}, "required": ["id"]}})
-RECORDS = {"tasks": "任务", "memos": "备忘", "snips": "写作素材", "res": "资源收藏", "meets": "讨论记录", "notes": "讨论和审稿意见", "marks": "节点", "papers": "论文与项目", "lit": "文献要点与阅读笔记", "gains": "文献里得到的想法、知识点、方法和疑问",
+RECORDS = {"tasks": "任务", "memos": "备忘", "snips": "写作素材", "res": "资源收藏", "learn": "日常学习", "meets": "讨论记录", "notes": "讨论和审稿意见", "marks": "节点", "papers": "论文与项目", "lit": "文献要点与阅读笔记", "gains": "文献里得到的想法、知识点、方法和疑问",
            "log": "完成记录和随手记", "diary": "研究日志", "know": "文献综述", "review": "每周复盘", "sections": "论文小节", "outs": "成果", "keys": "关键事项"}
 TOOLS.append({"name": "search_records", "description": "查用户在这个系统里自己记下的内容：" + "、".join(RECORDS.values()) + "。query 用空格分开关键词，留空就按 kind 列出最近的。",
               "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kind": {"type": "string", "enum": list(RECORDS.values())}}}})
+
+
+def weather(q):
+    """首页的天气：只在用户选了位置以后才查。发出去的只有大约 10 公里精度的坐标，或者输入的城市名。"""
+    if "name" in q:
+        name = q["name"].strip()[:60]
+        if len(name) < 2:
+            raise Problem("请输入完整的城市名称")
+        u = "https://geocoding-api.open-meteo.com/v1/search?" + urllib.parse.urlencode({"name": name, "count": 8, "language": "zh"})
+    else:
+        try:
+            la, lo = round(float(q["lat"]), 1), round(float(q["lon"]), 1)
+        except (KeyError, ValueError):
+            raise Problem("位置无效")
+        if not (-90 <= la <= 90 and -180 <= lo <= 180):
+            raise Problem("位置无效")
+        u = "https://api.open-meteo.com/v1/forecast?" + urllib.parse.urlencode({
+            "latitude": la, "longitude": lo, "timezone": "auto", "forecast_days": 1, "daily": "sunrise,sunset",
+            "current": "temperature_2m,weather_code,cloud_cover,wind_speed_10m,snow_depth,is_day"})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"}), timeout=15) as r:
+            d = json.loads(r.read(1_000_000))
+    except (OSError, ValueError):
+        raise Problem("天气获取失败，请检查网络", "net")
+    if "name" in q:
+        return {"list": [{"name": x["name"], "at": "，".join(dict.fromkeys(y for y in (x.get("admin1"), x.get("country")) if y and y != x["name"])),
+                          "lat": round(x["latitude"], 1), "lon": round(x["longitude"], 1)} for x in d.get("results") or []]}
+    c, y = d.get("current") or {}, d.get("daily") or {}
+    if c.get("weather_code") is None:
+        raise Problem("天气获取失败", "net")
+    hm = lambda k: (lambda t: int(t[11:13]) + int(t[14:16]) / 60 if len(t) >= 16 else None)(str((y.get(k) or [""])[0] or ""))
+    return {"code": c["weather_code"], "t": c.get("temperature_2m"), "cloud": c.get("cloud_cover"), "wind": c.get("wind_speed_10m"),
+            "snow": c.get("snow_depth"), "rise": hm("sunrise"), "set": hm("sunset")}
 
 
 def records(a):
@@ -542,13 +613,20 @@ def tool(root, skip, extra, name, a, cache={}):
     raise Problem("没有这个工具")
 
 
-def mcp(root, skip, zotero="", vault="", thes=""):
-    cfg = {"root": root, "zotero": zotero, "vault": vault, "thesis": thes}
+def toolbox(cfg):
+    """AI 能用的只读工具，按“可查阅的资料”里的开关过滤。返回 (清单, 另外两个模块提供的工具)。"""
     extra = library.tools(ZOT, library.zotero_dir(cfg), VAULT, library.vault_dir(cfg))
-    lib = thesis.folder(cfg)
-    if (lib / "2_章节").is_dir():
+    lib = cfg["thesis"] and thesis.folder(cfg)
+    if lib and (lib / "2_章节").is_dir():
         extra.update(thesis.tools(THES, lib))
-    listed = TOOLS + [{"name": n, "description": d, "inputSchema": s} for n, (_, d, s) in extra.items()]
+    src = BOX.load()["src"]
+    off = {n for k, l in ai.SRC.items() if not src[k] or k == "file" and not (cfg["root"] or EXTRA) for n in l}
+    return [t for t in TOOLS + [{"name": n, "description": d, "inputSchema": s} for n, (_, d, s) in extra.items()] if t["name"] not in off], extra
+
+
+def mcp(root, skip, zotero="", vault="", thes=""):
+    listed, extra = toolbox({"root": root, "zotero": zotero, "vault": vault, "thesis": thes})
+    names = {t["name"] for t in listed}
     out = sys.stdout.buffer
     for line in sys.stdin.buffer:
         try:
@@ -565,6 +643,8 @@ def mcp(root, skip, zotero="", vault="", thes=""):
             r["result"] = {"tools": listed}
         elif m["method"] == "tools/call":
             try:
+                if p.get("name") not in names:
+                    raise Problem("没有这个工具")
                 r["result"] = {"content": [{"type": "text", "text": tool(root, skip, extra, p.get("name"), p.get("arguments") or {})}]}
             except Exception as e:
                 r["result"] = {"content": [{"type": "text", "text": "出错：%s" % e}], "isError": True}
@@ -590,18 +670,42 @@ def claude_env():
     return env
 
 
-def ai_status():
-    exe = claude_exe()
+def codex_exe():
+    return find_exe("codex", r"%APPDATA%\npm\codex.cmd", r"%LOCALAPPDATA%\Microsoft\WinGet\Links\codex.exe", "~/.local/bin/codex")
+
+
+def tool_state(v):
+    """官方工具的状态：missing 没装，login 没登录，ok 可以用。"""
+    exe = claude_exe() if v == "claude" else codex_exe()
     if not exe:
-        return {"state": "missing"}
+        return "missing"
     try:
-        DATA.mkdir(exist_ok=True)
-        r = subprocess.run([exe, "auth", "status"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        DATA.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run([exe, *(["auth", "status"] if v == "claude" else ["login", "status"])], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                            timeout=60, cwd=str(DATA), env=claude_env(), **HIDE)
-        return {"state": "ok" if json.loads(r.stdout.decode("utf-8", "replace")).get("loggedIn") else "login"}
+        if v == "codex":
+            return "login" if r.returncode else "ok"
+        return "ok" if json.loads(r.stdout.decode("utf-8", "replace")).get("loggedIn") else "login"
     except (OSError, ValueError, subprocess.SubprocessError) as e:
-        log("claude auth status", e)
-        return {"state": "login"}
+        log(v, "登录状态", repr(e)[:200])
+        return "login"
+
+
+def ai_status(full=False):
+    """现在用的连接能不能用。full 时把两个官方工具都查一遍，“设置”里要显示。"""
+    d = BOX.load()
+    on = next((c for c in d["list"] if c["id"] == d["on"]), None)
+    need = {"claude", "codex"} if full or not d["init"] else {c["kind"] for c in d["list"]} & {"claude", "codex"}
+    tools = {}
+    ts = [threading.Thread(target=lambda v=v: tools.__setitem__(v, tool_state(v))) for v in need]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    if not d["init"]:
+        BOX.first(tools)
+        d = BOX.load()
+        on = next((c for c in d["list"] if c["id"] == d["on"]), None)
+    state = "missing" if not on else tools.get(on["kind"], "ok")
+    return {**BOX.public(), "state": state, "tools": tools}
 
 
 def windows(info):
@@ -618,7 +722,7 @@ def ai_usage(state={"off": False}):
     exe, out = claude_exe(), {}
     if not exe or state["off"]:
         return out
-    DATA.mkdir(exist_ok=True)
+    DATA.mkdir(parents=True, exist_ok=True)
     try:
         r = subprocess.run([exe, "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--setting-sources", "user", "--strict-mcp-config", "--tools="],
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=45, cwd=str(DATA), env=claude_env(), **HIDE)
@@ -652,53 +756,24 @@ def ai_usage(state={"off": False}):
     return out
 
 
-def ai_login():
-    exe = claude_exe()
+def ai_login(v="claude"):
+    exe = codex_exe() if v == "codex" else claude_exe()
     if not exe:
-        raise Problem("未安装 Claude Code")
-    subprocess.Popen([exe, "auth", "login"], cwd=str(DATA), env=claude_env(), **({"creationflags": 0x00000010} if WIN else {}))
+        raise Problem("未安装 " + ai.VENDORS["codex" if v == "codex" else "claude"][0], "missing")
+    subprocess.Popen([exe, *(["login"] if v == "codex" else ["auth", "login"])], cwd=str(DATA), env=claude_env(), **({"creationflags": 0x00000010} if WIN else {}))
 
 
-def ai_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
-    """先产出 {"model": 实际用的模型}；查资料时产出 {"step": 工具名, "arg": 查什么}；产出 {"text": 到目前为止的文字}，最后产出 {"done": 全文} 或 {"error":…, "code":…}；没有新内容时产出 None。"""
-    exe = claude_exe()
-    if not exe:
-        raise Problem("未安装 Claude Code", "missing")
-    DATA.mkdir(exist_ok=True)
-    # 不给任何内置工具，不读项目里的配置，不留会话记录
-    cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence",
-           "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk",
-           "--system-prompt", "You are a careful research assistant for a PhD student. Follow the instructions in the message. Reply in Simplified Chinese.",
-           "--tools=" + ("WebSearch" if web else "")]
-    model, allow = model or AI_MODEL, ["WebSearch"] if web else []
-    if re.fullmatch(r"[a-z][\w.\-]{1,60}", model):
-        cmd += ["--model", model]
-    if effort in ("low", "medium", "high", "xhigh", "max"):
-        cmd += ["--effort", effort]
-    if tools:
-        py = Path(sys.executable)
-        if py.name.lower() == "pythonw.exe" and py.with_name("python.exe").exists():
-            py = py.with_name("python.exe")
-        f = DATA / "mcp.json"
-        f.write_text(json.dumps({"mcpServers": {"research": {"command": str(py), "args": [str(APP / "server.py"), "--mcp", cfg["root"], cfg["skip"], cfg["zotero"], cfg["vault"], cfg["thesis"]]}}}), "utf-8")
-        cmd += ["--mcp-config", str(f)]
-        allow += ["mcp__research__" + n for n in "find_files read_file search_papers read_paper search_notes read_note search_records read_upload search_thesis read_thesis".split()]
-    if allow:
-        cmd += ["--allowedTools", ",".join(allow)]
-    send = prompt.encode("utf-8")
-    if pics:                                          # 有图时，文字和图一起按 JSON 传进去
-        parts = [{"type": "text", "text": prompt}]
-        for x in pics:
-            try:
-                f = up_file(x.get("id"))
-            except Problem:
-                continue
-            parts += [{"type": "text", "text": "图：" + str(x.get("name") or "")},
-                      {"type": "image", "source": {"type": "base64", "media_type": PICS[ext(f.name)], "data": base64.b64encode(f.read_bytes()).decode()}}]
-        cmd += ["--input-format", "stream-json"]
-        send = json.dumps({"type": "user", "message": {"role": "user", "content": parts}}).encode("utf-8") + b"\n"
+def mcp_cmd(cfg):
+    py = Path(sys.executable)
+    if py.name.lower() == "pythonw.exe" and py.with_name("python.exe").exists():
+        py = py.with_name("python.exe")
+    return str(py), [str(APP / "server.py"), "--mcp", cfg["root"], cfg["skip"], cfg["zotero"], cfg["vault"], cfg["thesis"], json.dumps(EXTRA)]
+
+
+def lines(cmd, send):
+    """运行一个命令行工具，逐行产出它的输出；没有新内容时产出 None，最后产出 ("end", 错误输出)。不再要结果时连同子进程一起停掉。"""
     p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(DATA), env=claude_env(), **HIDE)
-    q, err, text, end = queue.Queue(), [], "", time.monotonic() + AI_TIMEOUT
+    q, err, end = queue.Queue(), [], time.monotonic() + AI_TIMEOUT
 
     def feed():
         try:
@@ -716,8 +791,7 @@ def ai_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
     try:
         while True:
             if time.monotonic() > end:
-                yield {"error": "响应超时", "code": "timeout"}
-                return
+                raise ai.AiError("响应超时", "timeout")
             try:
                 line = q.get(timeout=2)
             except queue.Empty:
@@ -725,48 +799,183 @@ def ai_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
                 continue
             if line is None:
                 time.sleep(0.2)
-                msg = b"".join(err).decode("utf-8", "replace").strip()
-                log("claude 没有返回结果", msg[-500:])
-                yield {"error": msg[-200:] or "Claude 没有返回结果", "code": "ai"}
+                yield "end", b"".join(err).decode("utf-8", "replace").strip()
                 return
             try:
                 m = json.loads(line)
             except ValueError:
                 continue
-            if m.get("type") == "stream_event" and not m.get("parent_tool_use_id"):
-                e = m.get("event") or {}
-                if e.get("type") == "message_start":
-                    text = ""
-                elif e.get("type") == "content_block_delta" and e["delta"].get("type") == "text_delta":
-                    text += e["delta"]["text"]
-                    yield {"text": text}
-            elif m.get("type") == "system" and m.get("subtype") == "init":
-                yield {"model": str(m.get("model") or "")}
-            elif m.get("type") == "rate_limit_event":
-                w = windows(m.get("rate_limit_info") or {})
-                if w:
-                    yield {"usage": w}
-            elif m.get("type") == "assistant" and not m.get("parent_tool_use_id"):
-                for c in (m.get("message") or {}).get("content") or []:
-                    if isinstance(c, dict) and c.get("type") == "tool_use":
-                        a = c.get("input") or {}
-                        yield {"step": str(c.get("name") or "").replace("mcp__research__", ""), "arg": str(a.get("query") or a.get("path") or a.get("key") or a.get("id") or a.get("kind") or "")[:200]}
-            elif m.get("type") == "result":
-                r = str(m.get("result") or "")
-                if m.get("is_error") or m.get("subtype") != "success":
-                    log("claude 出错", m.get("subtype"), r[:500])
-                    code = "credits" if "usage credits" in r else "login" if re.search(r"log ?in|authenticat|API key", r, re.I) else "limit" if re.search(r"limit|429", r, re.I) else "ai"
-                    yield {"error": r[:300] or str(m.get("subtype")), "code": code}
-                else:
-                    yield {"done": r or text}
-                return
+            if isinstance(m, dict):
+                yield m
     finally:
         if p.poll() is None:
-            if WIN:                                   # 连同它启动的工具进程一起停
+            if WIN:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **HIDE)
             else:
                 p.kill()
         p.wait()
+
+
+def codex_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
+    """用 ChatGPT 账号，经 Codex 的非交互方式。关掉它执行命令的能力，只给这里的只读工具。"""
+    exe = codex_exe()
+    if not exe:
+        raise Problem("未安装 Codex", "missing")
+    DATA.mkdir(parents=True, exist_ok=True)
+    cmd = [exe, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--sandbox", "read-only",
+           "--disable", "shell_tool", "--no-subagents", "--web-search", "live" if web else "disabled"]
+    if re.fullmatch(r"[a-z][\w.\-]{1,60}", model):
+        cmd += ["--model", model]
+    if effort in ("low", "medium", "high", "xhigh"):
+        cmd += ["--effort", effort]
+    if tools:
+        py, args = mcp_cmd(cfg)
+        q = lambda x: json.dumps(x, ensure_ascii=False)
+        for k, v in (("command", q(py)), ("args", q(args)), ("default_tools_approval_mode", '"approve"')):
+            cmd += ["-c", "mcp_servers.research.%s=%s" % (k, v)]
+    for x in pics:
+        try:
+            cmd += ["--image", str(up_file(x.get("id")))]
+        except Problem:
+            continue
+    yield {"model": model or "ChatGPT"}
+    text = why = ""
+    for m in lines(cmd + ["-"], (ai.SYSTEM + "\n\n" + prompt).encode("utf-8")):
+        if m is None:
+            yield None
+        elif isinstance(m, tuple):
+            log("codex 没有返回结果", m[1][-300:])
+            yield {"error": why or "ChatGPT 没有返回结果", "code": "login" if re.search(r"log ?in|401|unauthorized", why + m[1][-500:], re.I) else "ai"}
+            return
+        elif m.get("type") in ("item.started", "item.completed"):
+            i = m.get("item") or {}
+            if i.get("type") == "mcp_tool_call" and m["type"] == "item.started":
+                a = i.get("arguments") or {}
+                yield {"step": str(i.get("tool") or ""), "arg": str(next((a[k] for k in ("query", "path", "key", "id", "kind") if a.get(k)), ""))[:200]}
+            elif i.get("type") == "web_search" and m["type"] == "item.started":
+                yield {"step": "WebSearch", "arg": str(i.get("query") or "")[:200]}
+            elif i.get("type") == "agent_message" and i.get("text"):
+                text = i["text"]
+                yield {"text": text}
+        elif m.get("type") in ("error", "turn.failed"):
+            why = str(m.get("message") or (m.get("error") or {}).get("message") or "")[:300]
+        elif m.get("type") == "turn.completed":
+            u = m.get("usage") or {}
+            yield {"tok": [u.get("input_tokens") or 0, u.get("output_tokens") or 0]}
+            yield {"done": text} if text else {"error": why or "ChatGPT 没有返回结果", "code": "ai"}
+            return
+
+
+def ai_go(b, cfg):
+    """按用途选好连接和模型，再交给对应的方式。所有方式产出的格式都一样。"""
+    c, model = BOX.pick(str(b.get("use") or "chat"), str(b.get("conn") or ""), str(b.get("model") or ""))
+    prompt, tools, effort, web = str(b.get("prompt") or ""), bool(b.get("tools")), str(b.get("effort") or ""), bool(b.get("web"))
+    pics = [x for x in b.get("pics") or [] if isinstance(x, dict)][-20:]
+    if c["kind"] == "claude":
+        g = ai_stream(prompt, tools, cfg, model, effort, web, pics)
+    elif c["kind"] == "codex":
+        g = codex_stream(prompt, tools, cfg, model, effort, web, pics)
+    else:
+        l, extra = toolbox(cfg) if tools else ([], {})
+        img = []
+        for x in pics:
+            try:
+                f = up_file(x.get("id"))
+                img.append((str(x.get("name") or ""), PICS[ext(f.name)], base64.b64encode(f.read_bytes()).decode()))
+            except (Problem, KeyError):
+                continue
+        g = ai.ask(c, model, ai.unlock(c.get("key")), prompt, img, l, lambda n, a: tool(cfg["root"], cfg["skip"], extra, n, a, {}), effort, web, AI_TIMEOUT)
+    tok = None
+    try:
+        for m in g:
+            if m and m.get("tok"):
+                tok = m["tok"]
+                continue
+            if m and m.get("error"):
+                log("AI 出错", c["v"], m.get("code"))
+            yield m
+    except ai.AiError as e:
+        yield {"error": str(e), "code": e.code}
+    finally:
+        g.close()
+        tok = tok or c.get("_tok")
+        if tok:
+            BOX.add(c["id"], *tok)
+
+
+def ai_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
+    """先产出 {"model": 实际用的模型}；查资料时产出 {"step": 工具名, "arg": 查什么}；产出 {"text": 到目前为止的文字}，最后产出 {"done": 全文} 或 {"error":…, "code":…}；没有新内容时产出 None。"""
+    exe = claude_exe()
+    if not exe:
+        raise Problem("未安装 Claude Code", "missing")
+    DATA.mkdir(parents=True, exist_ok=True)
+    # 不给任何内置工具，不读项目里的配置，不留会话记录
+    cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence",
+           "--setting-sources", "user", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk",
+           "--system-prompt", ai.SYSTEM,
+           "--tools=" + ("WebSearch" if web else "")]
+    allow = ["WebSearch"] if web else []
+    if re.fullmatch(r"[a-z][\w.\-]{1,60}", model):
+        cmd += ["--model", model]
+    if effort in ("low", "medium", "high", "xhigh", "max"):
+        cmd += ["--effort", effort]
+    if tools:
+        py, args = mcp_cmd(cfg)
+        f = DATA / "mcp.json"
+        f.write_text(json.dumps({"mcpServers": {"research": {"command": py, "args": args}}}), "utf-8")
+        cmd += ["--mcp-config", str(f)]
+        allow += ["mcp__research__" + t["name"] for t in toolbox(cfg)[0]]
+    if allow:
+        cmd += ["--allowedTools", ",".join(allow)]
+    send = prompt.encode("utf-8")
+    if pics:                                          # 有图时，文字和图一起按 JSON 传进去
+        parts = [{"type": "text", "text": prompt}]
+        for x in pics:
+            try:
+                f = up_file(x.get("id"))
+            except Problem:
+                continue
+            parts += [{"type": "text", "text": "图：" + str(x.get("name") or "")},
+                      {"type": "image", "source": {"type": "base64", "media_type": PICS[ext(f.name)], "data": base64.b64encode(f.read_bytes()).decode()}}]
+        cmd += ["--input-format", "stream-json"]
+        send = json.dumps({"type": "user", "message": {"role": "user", "content": parts}}).encode("utf-8") + b"\n"
+    text = ""
+    for m in lines(cmd, send):
+        if m is None:
+            yield None
+        elif isinstance(m, tuple):
+            log("claude 没有返回结果", m[1][-500:])
+            yield {"error": m[1][-200:] or "Claude 没有返回结果", "code": "ai"}
+            return
+        elif m.get("type") == "stream_event" and not m.get("parent_tool_use_id"):
+            e = m.get("event") or {}
+            if e.get("type") == "message_start":
+                text = ""
+            elif e.get("type") == "content_block_delta" and e["delta"].get("type") == "text_delta":
+                text += e["delta"]["text"]
+                yield {"text": text}
+        elif m.get("type") == "system" and m.get("subtype") == "init":
+            yield {"model": str(m.get("model") or "")}
+        elif m.get("type") == "rate_limit_event":
+            w = windows(m.get("rate_limit_info") or {})
+            if w:
+                yield {"usage": w}
+        elif m.get("type") == "assistant" and not m.get("parent_tool_use_id"):
+            for c in (m.get("message") or {}).get("content") or []:
+                if isinstance(c, dict) and c.get("type") == "tool_use":
+                    a = c.get("input") or {}
+                    yield {"step": str(c.get("name") or "").replace("mcp__research__", ""), "arg": str(a.get("query") or a.get("path") or a.get("key") or a.get("id") or a.get("kind") or "")[:200]}
+        elif m.get("type") == "result":
+            u = m.get("usage") or {}
+            yield {"tok": [sum(int(u.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")), int(u.get("output_tokens") or 0)]}
+            r = str(m.get("result") or "")
+            if m.get("is_error") or m.get("subtype") != "success":
+                log("claude 出错", m.get("subtype"), r[:500])
+                code = "credits" if "usage credits" in r else "login" if re.search(r"log ?in|authenticat|API key", r, re.I) else "limit" if re.search(r"limit|429", r, re.I) else "ai"
+                yield {"error": r[:300] or str(m.get("subtype")), "code": code}
+            else:
+                yield {"done": r or text}
+            return
 
 
 # ---------- 网页服务 ----------
@@ -774,6 +983,7 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = not WIN          # Windows 上打开它会让两个程序同时占一个端口
     store = None
+    quit = False
     pages, seen = 0, time.monotonic()      # 开着几个窗口；最后一次有窗口的时间
     count = threading.Lock()
 
@@ -814,7 +1024,7 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlsplit(self.path)
         q = dict(urllib.parse.parse_qsl(u.query))
         if u.path == "/api/ping":
-            return self.send(200, {"app": "research-secretary"})
+            return self.send(200, {"app": APP_ID})
         if not u.path.startswith("/api/"):
             return self.static(u.path)
         self.guard(q, lambda: self.get(u.path, q))
@@ -842,6 +1052,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionError):
             self.close_connection = True
         except Problem as e:
+            self.send(400, {"error": str(e), "code": e.code})
+        except ai.AiError as e:
             self.send(400, {"error": str(e), "code": e.code})
         except repo.GitError as e:
             self.send(400, {"error": str(e), "code": "git"})
@@ -910,6 +1122,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, ZOT.marks(q.get("key")))
         elif path == "/api/pdfapps":
             self.send(200, sorted(library.pdf_apps()))
+        elif path == "/api/dirs":
+            self.send(200, folders.common())
         elif path == "/api/sync":
             self.send(200, st.sync.status())
         elif path == "/api/upload":                  # 对话里显示缩略图
@@ -919,6 +1133,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, f.read_bytes(), PICS[ext(f.name)])
         elif path == "/api/uptext":
             self.send(200, {"text": up_text(q.get("id"))})
+        elif path == "/api/weather":
+            self.send(200, weather(q))
         elif path == "/api/usage":
             self.send(200, ai_usage())
         elif path == "/api/aimodel":                 # 只问账号默认是哪个模型，知道了就停，不等回答
@@ -931,7 +1147,7 @@ class Handler(BaseHTTPRequestHandler):
             g.close()
             self.send(200, {"model": name})
         elif path == "/api/ai":
-            self.send(200, ai_status())
+            self.send(200, ai_status(bool(q.get("full"))))
         elif path == "/api/events":
             self.events(st)
         else:
@@ -1047,11 +1263,25 @@ class Handler(BaseHTTPRequestHandler):
                 raise Problem("不支持打开此类文件")
             os.startfile(str(f)) if WIN else subprocess.Popen(["xdg-open", str(f)])
             self.send(200, {})
+        elif path == "/api/aiconnect":                # 核对密钥，读出模型列表
+            self.send(200, ai.connect(BOX, b))
+        elif path == "/api/aisave":
+            self.send(200, {"id": BOX.put(b)})
+        elif path == "/api/aiset":
+            BOX.change(b)
+            self.send(200, BOX.public())
+        elif path == "/api/pickdir":                  # 系统自带的选择文件夹窗口
+            self.send(200, {"path": folders.pick(str(b.get("title") or ""), str(b.get("at") or ""))})
+        elif path == "/api/drafts":                   # 每份稿件按标题切开，数出各节的字数
+            self.send(200, {p: drafts(cfg["root"], p) for p in (b.get("paths") or [])[:40]})
+        elif path == "/api/quit":                     # 安装新版本前先退出
+            self.send(200, {})
+            self.server.quit = True
         elif path == "/api/login":
-            ai_login()
+            ai_login(str(b.get("v") or "claude"))
             self.send(200, {})
         elif path == "/api/ai":
-            g = ai_stream(str(b.get("prompt") or ""), bool(b.get("tools")), cfg, str(b.get("model") or ""), str(b.get("effort") or ""), bool(b.get("web")), [x for x in b.get("pics") or [] if isinstance(x, dict)][-20:])
+            g = ai_go(b, cfg)
             first = next(g)                       # 装没装好，在开始回复之前就能知道
             self.stream_start("application/x-ndjson; charset=utf-8")
             try:
@@ -1090,7 +1320,7 @@ def running(port):
     try:
         no_proxy = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with no_proxy.open("http://127.0.0.1:%d/api/ping" % port, timeout=2) as r:
-            return json.loads(r.read()).get("app") == "research-secretary"
+            return json.loads(r.read()).get("app") == APP_ID
     except (OSError, ValueError):
         return False
 
@@ -1107,9 +1337,7 @@ def shortcut(folder, remove=False):
         name = NAME
     name = re.sub(r'[\\/:*?"<>|]', "", name) or NAME
     env = dict(os.environ, RS_NAME=name + ".lnk", RS_EXE=str(w if w.exists() else py), RS_ARG='"%s"' % (APP / "server.py"), RS_DIR=str(APP), RS_ICO=str(WEB / "icon.ico"), RS_WHERE=folder)
-    # 旧版的快捷方式叫“科研秘书”，换成新名字
-    ps = ("$d=[Environment]::GetFolderPath($env:RS_WHERE);$p=Join-Path $d $env:RS_NAME;"
-          "$o=Join-Path $d ([string][char]0x79D1+[char]0x7814+[char]0x79D8+[char]0x4E66+'.lnk');if((Test-Path $o) -and ($o -ne $p)){Move-Item -Force $o $p};")
+    ps = ("$d=[Environment]::GetFolderPath($env:RS_WHERE);$p=Join-Path $d $env:RS_NAME;")
     ps += "if(Test-Path $p){Remove-Item $p}" if remove else (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);$s.TargetPath=$env:RS_EXE;$s.Arguments=$env:RS_ARG;"
         "$s.WorkingDirectory=$env:RS_DIR;$s.IconLocation=$env:RS_ICO;$s.Save()")
@@ -1117,7 +1345,7 @@ def shortcut(folder, remove=False):
     print("好了")
 
 
-CODE = [APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "server.py"]
+CODE = [APP / "ai.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "server.py"]
 
 
 def stamp():
@@ -1153,14 +1381,36 @@ def leave(store):
     store.mirror()
 
 
+def stop_running():
+    """安装或卸载时用：让正在运行的那一个存好数据再退出，最多等 15 秒。"""
+    try:
+        o = json.loads((DATA / "run.json").read_text("utf-8"))
+        if not running(o["port"]):
+            return
+        u = "http://127.0.0.1:%d/api/quit" % o["port"]
+        urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(u, b"{}", {"X-Token": o["token"], "Content-Type": "application/json"}), timeout=5).close()
+        for _ in range(30):
+            time.sleep(0.5)
+            if not (DATA / "run.json").exists():
+                time.sleep(1)
+                return
+    except (OSError, ValueError, KeyError):
+        pass
+
+
 def main(argv):
     if argv[:1] == ["--mcp"]:
+        if len(argv) > 6:
+            EXTRA.update(json.loads(argv[6]))
         return mcp(argv[1], argv[2] if len(argv) > 2 else SKIP, *argv[3:6])
     if argv[:1] == ["--shortcut"]:
         return shortcut("Desktop")
     if argv[:1] in (["--autostart"], ["--no-autostart"]):
         return shortcut("Startup", argv[0] == "--no-autostart")
+    if argv[:1] == ["--quit"]:
+        return stop_running()
     show = "--no-window" not in argv
+    folders.sharp()
     srv = None
     for port in range(PORT, PORT + 20):
         try:
@@ -1168,6 +1418,8 @@ def main(argv):
             break
         except OSError:
             if running(port):                       # 已经开着，再开一个窗口就行
+                if not show and sys.stdout:
+                    print(NAME + "已启动：http://127.0.0.1:%d/" % port, flush=True)
                 return open_window(port) if show else None
     if not srv:
         raise SystemExit("没有可用的端口")
@@ -1180,7 +1432,9 @@ def main(argv):
     srv.store.sync.tick()                       # 先把别的电脑的新内容拿进来，再开窗口
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     threading.Thread(target=keep_up, args=(srv.store,), daemon=True).start()
-    threading.Thread(target=taskicon.keep, args=(WEB / "icon.ico", lambda: titles(srv.store), log), daemon=True).start()
+    if not os.environ.get("RS_DESKTOP"):          # 桌面版的窗口自带图标
+        threading.Thread(target=taskicon.keep, args=(WEB / "icon.ico", lambda: titles(srv.store), log), daemon=True).start()
+    (DATA / "run.json").write_text(json.dumps({"port": port, "token": TOKEN}), "utf-8")
     log("启动", "端口", port, "Python", sys.version.split()[0])
     if sys.stdout:
         print(NAME + "已启动：http://127.0.0.1:%d/" % port, flush=True)
@@ -1190,8 +1444,8 @@ def main(argv):
     srv.seen, me = time.monotonic(), APP / "server.py"
     born = stamp()
     try:
-        while srv.pages or time.monotonic() - srv.seen < IDLE:
-            time.sleep(2)
+        while not srv.quit and (srv.pages or time.monotonic() - srv.seen < IDLE):
+            time.sleep(1)
             if updated(born):                   # 换了新版本：自己重启，开着的窗口会自动刷新
                 srv.shutdown()
                 leave(srv.store)
@@ -1202,6 +1456,7 @@ def main(argv):
     except KeyboardInterrupt:
         pass
     leave(srv.store)
+    (DATA / "run.json").unlink(missing_ok=True)
     log("退出")
 
 

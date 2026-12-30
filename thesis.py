@@ -24,11 +24,7 @@ TASK = re.compile(r"^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+(\S.*)$")
 def folder(cfg):
     if cfg.get("thesis"):
         return Path(cfg["thesis"])
-    r = Path(cfg["root"])
-    for p in (r.parent / "博士论文库", r / "博士论文库", Path(r"D:\博士论文库")):
-        if (p / "2_章节").is_dir():
-            return p
-    return r.parent / "博士论文库"
+    raise Missing("未设置学位论文库")            # 进度会写进论文库，所以不自动找，要自己在“设置”里填
 
 
 def front(s):
@@ -134,7 +130,7 @@ class Lib:
     # ---------- 把文件读进来；没变的不重读 ----------
     def files(self, base):
         if not (base / "2_章节").is_dir():
-            raise Missing("未找到博士论文库：%s" % base)
+            raise Missing("未找到学位论文库：%s" % base)
         out, pics = {}, {}
         with self.lock:
             for top, dirs, names in os.walk(base):
@@ -398,7 +394,7 @@ class Lib:
         """论文目录：工作台整份写过来的一页。内容没变不写；在 Obsidian 里改过的，盖掉之前先备份。"""
         p, text = base / TOC, str(text).replace("\r\n", "\n").strip() + "\n"
         if not (base / "2_章节").is_dir():
-            raise Missing("未找到博士论文库：%s" % base)
+            raise Missing("未找到学位论文库：%s" % base)
         if len(text) < 20 or len(text) > 400_000:
             raise Missing("目录为空，未写入")
         h = lambda x: hashlib.md5(x.encode("utf-8")).hexdigest()
@@ -500,5 +496,5 @@ def tools(lib, base):
         t, s = lib.note(base, a.get("path")), max(0, int(a.get("start") or 0))
         return t[s:s + 12000] + ("\n……全文 %d 字符" % len(t) if len(t) > s + 12000 else "")
     S = lambda **k: {"type": "object", "properties": {n: {"type": t} for n, t in k.items()}, "required": [list(k)[0]]}
-    return {"search_thesis": (find, "在用户的博士论文库里按关键词查笔记全文（框架、各章小节、图表、数字、计划、决策记录、文献），返回相对路径。6_存档 里是停用的旧框架。", S(query="string")),
-            "read_thesis": (read, "读博士论文库里的一篇笔记，数字已经填好。path 来自 search_thesis。", S(path="string", start="integer"))}
+    return {"search_thesis": (find, "在用户的学位论文库里按关键词查笔记全文（框架、各章小节、图表、数字、计划、决策记录、文献），返回相对路径。6_存档 里是停用的旧框架。", S(query="string")),
+            "read_thesis": (read, "读学位论文库里的一篇笔记，数字已经填好。path 来自 search_thesis。", S(path="string", start="integer"))}

@@ -8,7 +8,7 @@
 import json, os, platform, re, secrets, sys, threading, time
 from pathlib import Path
 
-FOLDER = "我的科研管理系统_同步数据"
+FOLDER = "科研管理系统_同步数据"
 PATH = re.compile(r"[\w-]+/[\w.-]+")
 LOCAL_ONLY = {"meta/cfg"}
 

@@ -31,7 +31,7 @@ def vault_dir(cfg):
         v = json.loads((Path(os.environ["APPDATA"]) / "obsidian" / "obsidian.json").read_text("utf-8"))["vaults"].values()
         return Path(max(v, key=lambda x: (bool(x.get("open")), x.get("ts", 0)))["path"])
     except (KeyError, OSError, ValueError):
-        return Path(r"D:\Obsidian")
+        return Path.home() / "Documents" / "Obsidian Vault"
 
 
 # ---------- Zotero ----------
@@ -64,7 +64,7 @@ class Zotero:
     def load(self, base):
         db = base / "zotero.sqlite"
         if not db.is_file():
-            raise Missing("未找到 Zotero 文献库：%s" % base)
+            raise Missing("未找到 Zotero 文献库")
         if not sqlite3:
             raise Missing("Python 里的 sqlite3 用不了：" + NO_SQL)
         with self.lock:
@@ -330,7 +330,7 @@ class ZoteroTags:
 
     def ask(self, sid):
         """请 Zotero 弹窗问用户。返回 (钥匙, 没成的原因)。"""
-        c, _, b = self.call("local/authorize", {"appName": "我的科研管理系统"}, 180, Zotero_Server_ID=sid)
+        c, _, b = self.call("local/authorize", {"appName": "科研管理系统"}, 180, Zotero_Server_ID=sid)
         if c != 200:
             return "", "denied" if c == 403 else "busy" if c == 429 else "auth"
         k = json.loads(b)
@@ -525,7 +525,7 @@ class Vault:
 
     def index(self, base):
         if not base.is_dir():
-            raise Missing("未找到 Obsidian 库：%s" % base)
+            raise Missing("未找到 Obsidian 库")
         out, seen = [], set()
         with self.lock:
             for top, dirs, files in os.walk(base):
@@ -681,3 +681,73 @@ def tools(z, zbase, vault, vbase):
             "read_paper": (paper, "读一篇文献：题录、摘要、用户的批注和笔记、PDF 全文文字。key 来自 search_papers，start 是全文的起始字符。", S(key="string", start="integer")),
             "search_notes": (notes, "在用户的 Obsidian 库里按关键词查笔记（路径、标题、标签、开头），返回相对路径，最近改过的在前。", S(query="string")),
             "read_note": (note, "读一篇 Obsidian 笔记。path 来自 search_notes。", S(path="string", start="integer"))}
+
+
+# ---------- 稿件的标题结构 ----------
+_NUM = re.compile(r"^(第\s*[一二三四五六七八九十\d]+\s*章|\d{1,2}(\.\d{1,2}){0,3}[.、]?(?=\s|[\u4e00-\u9fffA-Z])|[一二三四五六七八九十]+、|[（(][一二三四五六七八九十\d]+[）)])\s*")
+_KNOWN = re.compile(r"^(abstract|summary|introduction|background|related work|literature review|(materials? and )?methods?|methodology|data( and methods?)?|study area|results?( and discussion)?|discussions?|conclusions?|(discussion and )?conclusions?|references|bibliography|acknowledge?ments?|appendix.*|supplementary.*|"
+                    r"摘\s*要|中文摘要|英文摘要|引\s*言|前\s*言|绪\s*论|文献综述|研究进展|数据与方法|材料与方法|研究方法|方\s*法|结\s*果|研究结果|结果与(分析|讨论)|讨\s*论|结\s*论|结论与展望|参考文献|致\s*谢|附\s*录.*)$", re.I)
+
+
+def count(s):
+    """中文按字、英文按词，和网页里的 words() 一样。"""
+    return len(re.findall(r"[\u3400-\u9fff]", s)) + len(re.findall(r"[A-Za-z0-9][\w.,'’–−-]*", re.sub(r"[\u3400-\u9fff]", " ", s)))
+
+
+def outline(path):
+    """按标题样式切开；没用标题样式的稿子，按“第 1 章”“1.2”和常见的部分名称认。返回 {secs:[{h,l,n}], n 总字数, zh 是不是中文为主, cm 批注和修订的处数}。"""
+    import zipfile
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        body = z.read("word/document.xml").decode("utf-8")
+        sty = z.read("word/styles.xml").decode("utf-8") if "word/styles.xml" in names else ""
+        cm = len(re.findall(r"<w:comment ", z.read("word/comments.xml").decode("utf-8"))) if "word/comments.xml" in names else 0
+    lv, base, toc = {}, {}, set()
+    for i, x in re.findall(r'<w:style [^>]*?w:styleId="([^"]+)"[^>]*>([\s\S]*?)</w:style>', sty):
+        n = (re.search(r'<w:name w:val="([^"]+)"', x) or [0, ""])[1].lower()
+        m, o = re.match(r"(?:heading|标题) ?(\d)$", n), re.search(r'<w:outlineLvl w:val="(\d)"', x)
+        if m or o:
+            lv[i] = int(m[1]) if m else int(o[1]) + 1
+        if re.match(r"toc\b|目录", n):
+            toc.add(i)
+        b = re.search(r'<w:basedOn w:val="([^"]+)"', x)
+        if b:
+            base[i] = b[1]
+    for i in list(base):
+        j, k = i, 0
+        while j not in lv and j in base and k < 8:
+            j, k = base[j], k + 1
+        if j in lv:
+            lv.setdefault(i, lv[j])
+    cm += len(re.findall(r"<w:(?:ins|del) [^>]*w:author", body))
+    body = re.sub(r"<w:del [\s\S]*?</w:del>|<w:instrText[^>]*>[^<]*</w:instrText>", "", body)
+    ps = []
+    for q in re.findall(r"<w:p[ >][\s\S]*?</w:p>", body):
+        t = html.unescape("".join(b or " " for b in (m[1] for m in re.finditer(r"<w:t(?: [^>]*)?>([^<]*)|<w:(?:tab|br)\b", q)))).strip()
+        if not t:
+            continue
+        s = (re.search(r'<w:pStyle w:val="([^"]+)"', q) or [0, ""])[1]
+        o = re.search(r'<w:outlineLvl w:val="(\d)"', q)
+        if s in toc or re.search(r"[.…]{4,}\s*\d+$|\s\d{1,3}$", t) and _NUM.match(t) and not (o or s in lv):
+            continue
+        ps.append((t, int(o[1]) + 1 if o and int(o[1]) < 9 else lv.get(s, 0)))
+    styled = sum(1 for t, l in ps if 0 < l < 5 and len(t) < 80) >= 3
+    secs, cur, total = [], None, 0
+    for t, l in ps:
+        k = _KNOWN.match(_NUM.sub("", t).rstrip(":： ")) if len(t) < 60 else None
+        m = _NUM.match(t) if len(t) < 50 and not re.search(r"[。；;，,.]$", t) else None
+        if not styled and (k or m):
+            l = len(re.findall(r"\d+", m[0])) if m and re.match(r"\d", m[0]) else 1
+        elif styled and not l and k and not m:           # 用了样式，但摘要、参考文献常常漏掉
+            l = 1
+        if l and l < 6 and len(t) < 120:
+            cur = {"h": t[:120], "l": l, "n": 0}
+            secs.append(cur)
+            continue
+        n = count(t)
+        total += n
+        if cur:
+            cur["n"] += n
+    z = "".join(t for t, _ in ps)
+    zh = len(re.findall(r"[\u3400-\u9fff]", z))
+    return {"t": next((t for t, _ in ps if len(t) > 5), "")[:300], "secs": secs[:400], "n": total, "zh": zh > len(z) * 0.3, "cm": cm}
