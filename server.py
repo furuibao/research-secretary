@@ -7,13 +7,13 @@
 
 网页在 web/ 里，数据在 data/secretary.json，每天自动备份到 data/backup/，应用文件夹外面再留一份（见 SAFE）。
 多台电脑同步见 sync.py。
-对研究文件夹、Zotero、Obsidian 都只读；唯一的写入是你点按钮时新建一个 .md，不改已有文件。
+对研究文件夹只读。Obsidian 笔记和论文库只在你改了东西时才写，写之前先备份；文献标签改了以后请 Zotero 自己写，不碰它的数据库。
 """
 import base64, datetime, hashlib, html, json, mimetypes, os, queue, re, secrets, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import library, repo, sync, taskicon
+import library, repo, sync, taskicon, thesis
 
 # ---------- 可以改的设置 ----------
 PORT = 8765                 # 被别的程序占用时会自动往后找
@@ -32,7 +32,8 @@ HIDE = {"creationflags": 0x08000000} if WIN else {}      # 不弹黑窗口
 SAFE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "research_secretary_backup" / hashlib.sha1(os.path.normcase(str(APP)).encode()).hexdigest()[:8]
 TOKEN = secrets.token_urlsafe(24)
 NAME = "我的科研管理系统"     # 默认名字，在“设置”里可以改
-ZOT, VAULT = library.Zotero(DATA / "pdf_notes.json"), library.Vault()
+ZOT, VAULT, THES = library.Zotero(DATA / "pdf_notes.json"), library.Vault(), thesis.Lib()
+ZTAG = library.ZoteroTags(DATA / "zotero_key.json", DATA / "zotero标签记录.jsonl")
 KIND = {}
 for _k, _v in {"写作": "docx doc tex", "笔记": "md txt", "代码": "py js r ipynb m jl", "图": "png svg tiff jpg",
                "结果": "csv xlsx parquet", "汇报": "pptx", "文献与 PDF": "pdf ris bib"}.items():
@@ -162,7 +163,7 @@ class Store:
                 new[path] = data
             elif op == "update":
                 if path not in new:
-                    raise Problem("这条记录不存在", "not_found")
+                    raise Problem("记录不存在", "not_found")
                 new[path] = {**new[path], **data}
             else:
                 raise Problem("不认识的操作", "invalid_argument")
@@ -174,7 +175,7 @@ class Store:
 
     def cfg(self):
         c = self.docs.get("meta/cfg") or {}
-        return {"root": c.get("root") or DEFAULT_ROOT, "skip": c.get("skip", SKIP), "zotero": c.get("zotero") or "", "vault": c.get("vault") or "", "pdf": c.get("pdf") or "", "sync": c.get("sync") or "",
+        return {"root": c.get("root") or DEFAULT_ROOT, "skip": c.get("skip", SKIP), "zotero": c.get("zotero") or "", "vault": c.get("vault") or "", "thesis": c.get("thesis") or "", "pdf": c.get("pdf") or "", "sync": c.get("sync") or "",
                 "name": c.get("name") or NAME}
 
 
@@ -204,7 +205,7 @@ def kind(rel):
 
 def scan(root, skip):
     if not os.path.isdir(root):
-        raise Problem("找不到 " + str(root), "not_found")
+        raise Problem("未找到 " + str(root), "not_found")
     sk = {s.strip().lower() for s in re.split(r"[,，\n]", skip) if s.strip()}
     files, repos, bad, full, stack, me = [], [], 0, True, [("", str(root))], os.path.normcase(str(APP))
     while stack:
@@ -301,7 +302,7 @@ def git_info(root, rel):
 def open_path(root, rel):
     p = inside(root, rel)
     if not p.exists():
-        raise Problem("这个文件已经移走或改名了", "ENOENT")
+        raise Problem("文件已移动或重命名", "ENOENT")
     if not WIN:
         subprocess.Popen(["xdg-open", str(p)])
     elif p.is_dir() or ext(p.name) in OPENABLE:
@@ -313,7 +314,7 @@ def open_path(root, rel):
 def save_report(root, name, text):
     d = inside(root, NAME)
     if not Path(root).is_dir():
-        raise Problem("找不到研究文件夹")
+        raise Problem("未找到研究文件夹")
     d.mkdir(exist_ok=True)
     name = re.sub(r'[\\/:*?"<>|\r\n]', "", str(name))[:60] or "报告"
     base = name if re.match(r"\d{4}-\d\d-\d\d_", name) else datetime.date.today().isoformat() + "_" + name
@@ -325,7 +326,7 @@ def save_report(root, name, text):
             return str(p)
         except FileExistsError:
             continue
-    raise Problem("同名文件太多了")
+    raise Problem("同名文件过多")
 
 
 PLAIN = tuple("md txt py js r tex csv tsv bib ris json yaml yml xml html log ipynb m jl rmd qmd sh do".split())
@@ -399,9 +400,16 @@ UP = DATA / "files"
 PICS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp", "gif": "image/gif"}
 
 
+FIGU = {}
+
+
+def fail(m):
+    raise Problem(m)
+
+
 def up_file(i):
     if not re.fullmatch(r"[0-9a-f]{16}\.[a-z0-9]{1,8}", str(i or "")) or not (UP / i).is_file():
-        raise Problem("这个文件不在这台电脑上", "nofile")
+        raise Problem("本机无此文件", "nofile")
     return UP / i
 
 
@@ -415,9 +423,9 @@ def up_text(i, text=None):
 def upload(name, b):
     x = ext(name)
     if x in ("doc", "xls", "ppt"):
-        raise Problem("读不了旧版的 .%s，请先另存为 .%sx" % (x, x))
+        raise Problem("不支持旧版 .%s 格式，请另存为 .%sx" % (x, x))
     if x not in ("pdf", "docx", "pptx", "xlsx") + PLAIN and x not in PICS:
-        raise Problem("读不了这种文件：" + name[:60])
+        raise Problem("不支持的文件格式：" + name[:60])
     i = secrets.token_hex(8) + "." + x
     UP.mkdir(parents=True, exist_ok=True)
     (UP / i).write_bytes(b)
@@ -427,7 +435,7 @@ def upload(name, b):
         return {"id": i, "n": len(up_text(i, file_text(UP / i)))}
     except (Problem, zipfile.BadZipFile, KeyError, ValueError) as e:
         (UP / i).unlink()
-        raise e if isinstance(e, Problem) else Problem("文件打不开，可能损坏或加了密")
+        raise e if isinstance(e, Problem) else Problem("文件无法打开，可能已损坏或加密")
 
 
 def tidy_uploads(docs):
@@ -477,8 +485,8 @@ TOOLS = [
 
 TOOLS.append({"name": "read_upload", "description": "接着读用户在对话里上传的文件的文字。id 是对话里给出的文件编号，start 是起始字符。每次最多 20000 字符。",
               "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "start": {"type": "integer"}}, "required": ["id"]}})
-RECORDS = {"tasks": "任务", "memos": "备忘", "snips": "写作素材", "res": "资源收藏", "meets": "讨论记录", "notes": "讨论和审稿意见", "marks": "节点", "papers": "论文与项目", "lit": "文献要点与阅读笔记",
-           "log": "完成记录和随手记", "diary": "研究日志", "know": "各章文献综述", "review": "每周复盘", "sections": "论文小节", "outs": "成果", "keys": "关键事项"}
+RECORDS = {"tasks": "任务", "memos": "备忘", "snips": "写作素材", "res": "资源收藏", "meets": "讨论记录", "notes": "讨论和审稿意见", "marks": "节点", "papers": "论文与项目", "lit": "文献要点与阅读笔记", "gains": "文献里得到的想法、知识点、方法和疑问",
+           "log": "完成记录和随手记", "diary": "研究日志", "know": "文献综述", "review": "每周复盘", "sections": "论文小节", "outs": "成果", "keys": "关键事项"}
 TOOLS.append({"name": "search_records", "description": "查用户在这个系统里自己记下的内容：" + "、".join(RECORDS.values()) + "。query 用空格分开关键词，留空就按 kind 列出最近的。",
               "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "kind": {"type": "string", "enum": list(RECORDS.values())}}}})
 
@@ -491,7 +499,7 @@ def records(a):
             continue
         sec = docs.get("sections/" + str(d.get("sec") or ""), {})
         t = "；".join("%s=%s" % (x, "，".join(z["t"] + ("（完成）" if z.get("ok") else "") for z in y) if x in ("tg", "subs") else "，".join(map(str, y)) if x == "tags" else y)
-                    for x, y in d.items() if isinstance(y, (str, list)) and y and x not in ("sig", "sec", "uses", "ref", "meet", "task", "proj", "mark")) + ("；用在 %s %s" % (sec.get("no", ""), sec.get("name", "")) if sec else "")
+                    for x, y in d.items() if isinstance(y, (str, list)) and y and x not in ("sig", "sec", "uses", "ref", "meet", "task", "proj", "mark")) + ("；用在 %s %s" % (docs.get("papers/" + str(sec.get("pj") or ""), {}).get("name", "") or "学位论文 " + str(sec.get("no", "")), sec.get("name", "")) if sec else "")
         uses = [(lambda o: " ".join(str(o.get(x) or "") for x in ("no", "name")).strip() if o else u)(docs.get(u)) for u in d.get("uses") or [] if isinstance(u, str)]
         if uses:
             t += "；用在 " + "、".join(uses)
@@ -534,9 +542,12 @@ def tool(root, skip, extra, name, a, cache={}):
     raise Problem("没有这个工具")
 
 
-def mcp(root, skip, zotero="", vault=""):
-    cfg = {"zotero": zotero, "vault": vault}
+def mcp(root, skip, zotero="", vault="", thes=""):
+    cfg = {"root": root, "zotero": zotero, "vault": vault, "thesis": thes}
     extra = library.tools(ZOT, library.zotero_dir(cfg), VAULT, library.vault_dir(cfg))
+    lib = thesis.folder(cfg)
+    if (lib / "2_章节").is_dir():
+        extra.update(thesis.tools(THES, lib))
     listed = TOOLS + [{"name": n, "description": d, "inputSchema": s} for n, (_, d, s) in extra.items()]
     out = sys.stdout.buffer
     for line in sys.stdin.buffer:
@@ -644,7 +655,7 @@ def ai_usage(state={"off": False}):
 def ai_login():
     exe = claude_exe()
     if not exe:
-        raise Problem("还没有安装 Claude Code")
+        raise Problem("未安装 Claude Code")
     subprocess.Popen([exe, "auth", "login"], cwd=str(DATA), env=claude_env(), **({"creationflags": 0x00000010} if WIN else {}))
 
 
@@ -652,7 +663,7 @@ def ai_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
     """先产出 {"model": 实际用的模型}；查资料时产出 {"step": 工具名, "arg": 查什么}；产出 {"text": 到目前为止的文字}，最后产出 {"done": 全文} 或 {"error":…, "code":…}；没有新内容时产出 None。"""
     exe = claude_exe()
     if not exe:
-        raise Problem("还没有安装 Claude Code", "missing")
+        raise Problem("未安装 Claude Code", "missing")
     DATA.mkdir(exist_ok=True)
     # 不给任何内置工具，不读项目里的配置，不留会话记录
     cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--no-session-persistence",
@@ -669,9 +680,9 @@ def ai_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
         if py.name.lower() == "pythonw.exe" and py.with_name("python.exe").exists():
             py = py.with_name("python.exe")
         f = DATA / "mcp.json"
-        f.write_text(json.dumps({"mcpServers": {"research": {"command": str(py), "args": [str(APP / "server.py"), "--mcp", cfg["root"], cfg["skip"], cfg["zotero"], cfg["vault"]]}}}), "utf-8")
+        f.write_text(json.dumps({"mcpServers": {"research": {"command": str(py), "args": [str(APP / "server.py"), "--mcp", cfg["root"], cfg["skip"], cfg["zotero"], cfg["vault"], cfg["thesis"]]}}}), "utf-8")
         cmd += ["--mcp-config", str(f)]
-        allow += ["mcp__research__" + n for n in "find_files read_file search_papers read_paper search_notes read_note search_records read_upload".split()]
+        allow += ["mcp__research__" + n for n in "find_files read_file search_papers read_paper search_notes read_note search_records read_upload search_thesis read_thesis".split()]
     if allow:
         cmd += ["--allowedTools", ",".join(allow)]
     send = prompt.encode("utf-8")
@@ -705,7 +716,7 @@ def ai_stream(prompt, tools, cfg, model="", effort="", web=False, pics=()):
     try:
         while True:
             if time.monotonic() > end:
-                yield {"error": "等得太久了", "code": "timeout"}
+                yield {"error": "响应超时", "code": "timeout"}
                 return
             try:
                 line = q.get(timeout=2)
@@ -815,7 +826,7 @@ class Handler(BaseHTTPRequestHandler):
             up = u.path == "/api/upload"
             if n > (50_000_000 if up else 20_000_000):
                 self.close_connection = True
-                raise Problem("文件太大，最多 50 MB" if up else "内容太大")
+                raise Problem("文件过大，上限 50 MB" if up else "内容太大")
             if up:
                 return self.send(200, upload(dict(urllib.parse.parse_qsl(u.query)).get("name", ""), self.rfile.read(n)))
             body = json.loads(self.rfile.read(n) or b"{}")
@@ -878,10 +889,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, VAULT.index(library.vault_dir(cfg)))
         elif path == "/api/note":
             self.send(200, {"text": library.read_note(library.vault_dir(cfg), q.get("path"))})
+        elif path == "/api/thesis":
+            self.send(200, THES.index(thesis.folder(cfg)))
+        elif path == "/api/tnote":
+            self.send(200, {"text": THES.note(thesis.folder(cfg), q.get("path"))})
+        elif path == "/api/tpic":
+            f = THES.fresh(thesis.folder(cfg), int(q["c"]), q.get("id")) if q.get("id") else THES.pic(thesis.folder(cfg), q.get("f"))
+            self.send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "image/png")
+        elif path == "/api/rawnote":                  # 在应用里改笔记之前，读原文
+            self.send(200, thesis.raw_note(thesis.folder(cfg) if q.get("w") == "t" else library.vault_dir(cfg), q.get("path")))
+        elif path == "/api/help":
+            f = APP / "使用说明.md"
+            self.send(200, {"text": f.read_text("utf-8-sig").replace("\r\n", "\n") if f.is_file() else ""})
         elif path == "/api/pdf":                      # 取划线处的原文时用，只读
             a = library.find_pdf(ZOT, library.zotero_dir(cfg), q.get("key"))
             if not a["here"]:
-                raise Problem("PDF 不在这台电脑上")
+                raise Problem("本机无此 PDF")
             self.send(200, Path(a["file"]).read_bytes(), "application/pdf")
         elif path == "/api/marks":
             self.send(200, ZOT.marks(q.get("key")))
@@ -976,12 +999,40 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 library.launch("zotero://select/library")
                 self.send(200, {})
+        elif path == "/api/ztag":                     # 在应用里改了文献标签，请 Zotero 写进去
+            self.send(200, ZTAG.push(b.get("items") or [], bool(b.get("ask"))))
         elif path == "/api/quotes":
             ZOT.quote(str(b.get("key")), b.get("q") or {})
             st.tell("event/pdfnotes", None)
             self.send(200, {})
         elif path == "/api/opennote":
             library.open_note(library.vault_dir(cfg), b.get("path"))
+            self.send(200, {})
+        elif path == "/api/topen":
+            THES.open(thesis.folder(cfg), b.get("path"))
+            self.send(200, {})
+        elif path == "/api/savenote":                 # 在应用里改完笔记，点了“保存”
+            t = b.get("w") == "t"
+            self.send(200, thesis.save_note(thesis.folder(cfg) if t else library.vault_dir(cfg), b.get("path"), b.get("text"), b.get("sig"), DATA / ("论文库备份" if t else "Obsidian备份")))
+        elif path == "/api/tfig":                     # 在应用里换图；u 是撤销要用的记号，只留在内存里
+            base, keep = thesis.folder(cfg), DATA / "论文库备份"
+            if b.get("undo"):
+                THES.unswap(base, FIGU.pop(b["undo"], None) or fail("无法撤销，原图保存在 data\\论文库备份"), keep)
+                self.send(200, {})
+            else:
+                u = THES.swap(base, b.get("c"), b.get("id"), up_file(b["up"]) if b.get("up") else None, keep)
+                k = secrets.token_hex(8)
+                FIGU[k] = u
+                self.send(200, {"u": k})
+        elif path == "/api/tedit":                    # 在应用里改了进度、数字、图的状态
+            self.send(200, THES.edit(thesis.folder(cfg), b.get("path"), b.get("i"), b.get("raw"), b.get("kind"), b.get("v"), DATA / "论文库备份"))
+        elif path == "/api/tlit":                     # 文献笔记的阅读状态、章节、核心
+            self.send(200, THES.lit(thesis.folder(cfg), b.get("k"), b.get("l"), DATA / "文献修改记录.jsonl"))
+        elif path == "/api/ttoc":                     # 章节目录整份写到论文库
+            self.send(200, THES.toc(thesis.folder(cfg), b.get("text"), DATA / "论文库备份"))
+        elif path == "/api/helpopen":
+            f = APP / "使用说明.md"
+            os.startfile(str(f)) if WIN else subprocess.Popen(["xdg-open", str(f)])
             self.send(200, {})
         elif path == "/api/newnote":
             self.send(200, {"path": library.new_note(VAULT, library.vault_dir(cfg), b.get("kind"), str(b.get("name") or ""), str(b.get("text") or ""))})
@@ -993,7 +1044,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/upopen":
             f = up_file(b.get("id"))
             if ext(f.name) not in OPENABLE:
-                raise Problem("这种文件不能从这里打开")
+                raise Problem("不支持打开此类文件")
             os.startfile(str(f)) if WIN else subprocess.Popen(["xdg-open", str(f)])
             self.send(200, {})
         elif path == "/api/login":
@@ -1066,7 +1117,7 @@ def shortcut(folder, remove=False):
     print("好了")
 
 
-CODE = [APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "server.py"]
+CODE = [APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "server.py"]
 
 
 def stamp():
@@ -1104,7 +1155,7 @@ def leave(store):
 
 def main(argv):
     if argv[:1] == ["--mcp"]:
-        return mcp(argv[1], argv[2] if len(argv) > 2 else SKIP, *argv[3:5])
+        return mcp(argv[1], argv[2] if len(argv) > 2 else SKIP, *argv[3:6])
     if argv[:1] == ["--shortcut"]:
         return shortcut("Desktop")
     if argv[:1] in (["--autostart"], ["--no-autostart"]):

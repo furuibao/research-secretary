@@ -1,6 +1,6 @@
 /* 与界面无关的函数：日期、数词数、读 Word */
 const pad=n=>String(n).padStart(2,'0'),iso=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()),today=()=>iso(new Date());
-const D=s=>{const[a,b,c]=String(s).split('-').map(Number);return new Date(a,b-1,c)},cn=s=>{const d=D(s);return(d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+' 年 ':'')+(d.getMonth()+1)+' 月 '+d.getDate()+' 日'},addDay=(s,n)=>{const d=D(s);d.setDate(d.getDate()+n);return iso(d)},gap=s=>Math.round((D(s)-D(today()))/864e5);
+const D=s=>{const[a,b,c]=String(s).split('-').map(Number);return new Date(a,b-1,c)},cn=s=>iso(D(s)),addDay=(s,n)=>{const d=D(s);d.setDate(d.getDate()+n);return iso(d)},gap=s=>Math.round((D(s)-D(today()))/864e5);
 const SKIP='data,shared_data,sample_data,node_modules,__pycache__,envs,venv,env,site-packages,cache,temp,tmp,$RECYCLE.BIN';
 const ext=p=>(/\.([^./\\]+)$/.exec(p)?.[1]||'').toLowerCase();
 

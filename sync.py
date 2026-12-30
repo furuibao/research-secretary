@@ -102,7 +102,7 @@ class Sync:
             return None
         base = Path(base)
         if not base.is_dir():
-            raise OSError("找不到同步文件夹 " + str(base))
+            raise OSError("未找到同步文件夹 " + str(base))
         d = base if base.name == FOLDER else base / FOLDER
         d.mkdir(exist_ok=True)
         return d

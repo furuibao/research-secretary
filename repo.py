@@ -10,17 +10,17 @@ PRIVATE = re.compile(r"(^|/)(private|handoff)(/|$)|handoff|storyline|manuscript|
 KEYS = re.compile(r"(^|/)(\.env[^/]*|[^/]*(credential|secret|service.?account)[^/]*\.(json|ya?ml|txt|ini)|id_(rsa|ed25519)|[^/]+\.(pem|p12|key))$", re.I)
 SECRET = re.compile(rb"ghp_\w{30}|github_pat_\w{30}|sk-[\w-]{30}|AKIA[0-9A-Z]{16}|AIza[\w-]{35}|-----BEGIN [A-Z ]*PRIVATE KEY")
 WORD = {"A": "新增", "?": "新增", "D": "删除", "R": "改名", "U": "冲突"}
-SAY = ((r"who you are|unable to auto-detect email|empty ident", "Git 还不知道你的名字和邮箱，先在 PyCharm 里提交一次，或在终端里设置 user.name 和 user.email"),
-       (r"non-fast-forward|fetch first|\[rejected\]", "GitHub 上有这台电脑没有的提交，先点“拉取”再推送"),
-       (r"not possible to fast-forward|divergent|diverging", "两边都有新提交，需要合并。请在 PyCharm 里合并，这里不替你动"),
-       (r"overwritten by merge", "拉取会盖掉你还没提交的改动，先提交再拉取"),
-       (r"could not read (username|password)|authentication failed|permission denied|access denied|\b403\b", "GitHub 没有放行。先在 PyCharm 里推送一次、登录 GitHub，之后这里就能用"),
-       (r"exceeds github's file size limit|large files detected|pre-receive hook declined", "GitHub 拒绝了这次推送，多半是有文件超过 100 MB"),
-       (r"could not resolve|failed to connect|timed? ?out|connection was reset|unable to access", "连不上 GitHub，检查一下网络或代理再试"),
-       (r"index\.lock|another git process", "另一个程序正在用这个仓库，等它结束再试"),
-       (r"during a merge|unmerged|unresolved conflict", "仓库里有没处理完的合并，请先在 PyCharm 里处理"),
+SAY = ((r"who you are|unable to auto-detect email|empty ident", "未配置 Git 用户信息，请在终端设置 user.name 和 user.email"),
+       (r"non-fast-forward|fetch first|\[rejected\]", "GitHub 有新提交，请先拉取再推送"),
+       (r"not possible to fast-forward|divergent|diverging", "本地与 GitHub 均有新提交，请在 PyCharm 中合并"),
+       (r"overwritten by merge", "存在未提交的改动，请先提交再拉取"),
+       (r"could not read (username|password)|authentication failed|permission denied|access denied|\b403\b", "GitHub 认证失败，请先在 PyCharm 中登录 GitHub"),
+       (r"exceeds github's file size limit|large files detected|pre-receive hook declined", "GitHub 拒绝推送，可能有文件超过 100 MB"),
+       (r"could not resolve|failed to connect|timed? ?out|connection was reset|unable to access", "无法连接 GitHub，请检查网络或代理"),
+       (r"index\.lock|another git process", "仓库正被其他程序占用，请稍后重试"),
+       (r"during a merge|unmerged|unresolved conflict", "存在未完成的合并，请在 PyCharm 中处理"),
        (r"nothing to commit|no changes added", "没有可以提交的改动"),
-       (r"dubious ownership", "Git 不信任这个文件夹的归属，请先在 PyCharm 里打开并选择信任"))
+       (r"dubious ownership", "Git 未信任此文件夹，请在 PyCharm 中设为信任"))
 
 
 class GitError(Exception):
@@ -30,7 +30,7 @@ class GitError(Exception):
 class Repo:
     def __init__(self, exe, path):
         if not exe:
-            raise GitError("这台电脑上没找到 Git")
+            raise GitError("本机未安装 Git")
         if not (path / ".git").exists():
             raise GitError("这个文件夹不是 Git 仓库")
         self.exe, self.path = exe, path
@@ -44,13 +44,13 @@ class Repo:
                                cwd=self.path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=wait,
                                **({"input": inp} if inp is not None else {"stdin": subprocess.DEVNULL}), **HIDE)
         except subprocess.TimeoutExpired:
-            raise GitError("等太久了，没有完成。网络慢的话过一会儿再试")
+            raise GitError("操作超时，请稍后重试")
         if r.returncode not in ok:
             e = (r.stderr + b"\n" + r.stdout).decode("utf-8", "replace").strip()
             for pat, t in SAY:
                 if re.search(pat, e, re.I):
                     raise GitError(t)
-            raise GitError("Git 没有完成：" + clean(e)[-300:])
+            raise GitError("Git 执行失败：" + clean(e)[-300:])
         return r.stdout
 
     def text(self, *a, **k):
@@ -105,9 +105,9 @@ class Repo:
                 elif KEYS.search(f["p"]):
                     why = "可能是密钥"
                 elif PRIVATE.search(f["p"]):
-                    why = "像是不公开的稿件或笔记"
+                    why = "可能是未公开的稿件或笔记"
                 elif 0 < size < 2_000_000 and p.is_file() and SECRET.search(p.read_bytes()):
-                    why = "里面有密钥"
+                    why = "包含密钥"
             f["why"], f["s"] = why, size
         ab = self.soft("rev-list", "--left-right", "--count", "@{u}...HEAD").split()
         far = set(self.soft("rev-list", "-n", "300", "HEAD", "--not", "--remotes").split()) if self.head() else set()
@@ -129,7 +129,7 @@ class Repo:
         now = {f["p"]: f for f in self.changes()}
         l = [now[p] for p in dict.fromkeys(map(str, paths or [])) if p in now]
         if not l:
-            raise GitError("选中的文件已经没有改动了，刷新看看")
+            raise GitError("所选文件无改动，请刷新")
         return l
 
     def diff(self, paths, cap=60000):
@@ -155,10 +155,10 @@ class Repo:
     def commit(self, paths, msg):
         msg = str(msg or "").replace("\r\n", "\n").strip()
         if not msg:
-            raise GitError("先写提交说明")
+            raise GitError("请输入提交说明")
         l = self.pick(paths)
         if any(f["k"] == "U" for f in l):
-            raise GitError("有冲突的文件，请先在 PyCharm 里处理")
+            raise GitError("存在冲突文件，请在 PyCharm 中处理")
         ps = [x for f in l for x in (f["old"], f["p"]) if x]
         new = [f["p"] for f in l if f["k"] == "?"]
         fd, tmp = tempfile.mkstemp(suffix=".txt")
@@ -183,9 +183,9 @@ class Repo:
     def push(self):
         r, b = self.remote(), self.soft("symbolic-ref", "--short", "-q", "HEAD").strip()
         if not r:
-            raise GitError("这个仓库还没有连到 GitHub")
+            raise GitError("仓库未连接 GitHub")
         if not b:
-            raise GitError("现在不在任何分支上，请先在 PyCharm 里切换到一个分支")
+            raise GitError("当前不在任何分支，请在 PyCharm 中切换分支")
         up = self.soft("rev-parse", "--abbrev-ref", "@{u}").strip()
         if up:
             self.run("push", "-q", write=True, wait=150)
@@ -194,7 +194,7 @@ class Repo:
 
     def fetch(self):
         if not self.remote():
-            raise GitError("这个仓库还没有连到 GitHub")
+            raise GitError("仓库未连接 GitHub")
         self.run("fetch", "-q", self.remote(), write=True, wait=90)
 
     def pull(self):

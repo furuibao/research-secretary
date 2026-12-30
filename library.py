@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Zotero 文献库、PDF 批注、Obsidian 笔记。对三者都只读。例外有两处，都要点按钮才会动：new_note() 只新建笔记，zotero_import() 请 Zotero 自己导入。"""
+"""Zotero 文献库、PDF 批注、Obsidian 笔记。对三者都只读。例外有三处，都要用户动手才会动：new_note() 只新建笔记，zotero_import() 请 Zotero 自己导入，ZoteroTags 请 Zotero 自己改标签。"""
 import datetime, html, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
@@ -64,7 +64,7 @@ class Zotero:
     def load(self, base):
         db = base / "zotero.sqlite"
         if not db.is_file():
-            raise Missing("找不到 Zotero 文献库：%s" % base)
+            raise Missing("未找到 Zotero 文献库：%s" % base)
         if not sqlite3:
             raise Missing("Python 里的 sqlite3 用不了：" + NO_SQL)
         with self.lock:
@@ -106,11 +106,12 @@ class Zotero:
     def _query(c, base):
         q = lambda s: c.execute(s).fetchall()
         has = lambda t, f: any(r[1] == f for r in q("pragma table_info(%s)" % t))
+        grp = dict(q("select libraryID,groupID from groups")) if q("select 1 from sqlite_master where name='groups'") else {}
         live = "libraryID in (select libraryID from libraries where type<>'feed') and itemID not in (select itemID from deletedItems)"
         items, ids = {}, {}
-        for i, k, t, a, m in q("select itemID,key,typeName,dateAdded,dateModified from items join itemTypes using(itemTypeID) "
+        for i, k, t, a, m, lib in q("select itemID,key,typeName,dateAdded,dateModified,libraryID from items join itemTypes using(itemTypeID) "
                                "where typeName not in ('attachment','note','annotation') and " + live):
-            ids[i] = items[k] = {"key": k, "type": t, "added": day(a), "mod": day(m), "au": [], "cols": [], "tags": [], "pdf": [], "notes": [], "ann": []}
+            ids[i] = items[k] = {"key": k, "lib": grp.get(lib, 0), "type": t, "added": day(a), "mod": day(m), "au": [], "cols": [], "tags": [], "pdf": [], "notes": [], "ann": []}
         for i, f, v in q("select itemID,fieldName,value from itemData join fields using(fieldID) join itemDataValues using(valueID) "
                          "where fieldName in (%s)" % ",".join("'%s'" % f for f in FIELDS)):
             if i in ids:
@@ -271,7 +272,7 @@ def open_paper(z, base, key, how, page, app):
     if app == "zotero":
         return launch("zotero://open-pdf/library/items/%s%s" % (key, "?page=%d" % page if page else ""))
     if not a["here"]:
-        raise Missing("这篇的 PDF 不在这台电脑上，请先在 Zotero 里下载")
+        raise Missing("本机无此 PDF，请先在 Zotero 中下载")
     exe = pdf_apps().get(app) if app else None
     if not exe:
         return launch(a["file"])
@@ -286,17 +287,135 @@ ZPORT = 23119
 def zotero_import(text):
     """把 RIS 或 BibTeX 交给 Zotero 的导入接口（浏览器插件用的也是它），返回导入了几篇。"""
     if not text.strip():
-        raise Missing("文件是空的")
+        raise Missing("文件为空")
     req = urllib.request.Request("http://127.0.0.1:%d/connector/import?session=%s" % (ZPORT, secrets.token_hex(8)), text.encode("utf-8"),
                                  {"Content-Type": "application/x-research-info-systems", "X-Zotero-Connector-API-Version": "3", "User-Agent": "research-secretary"})
     try:
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=90) as r:
             got = json.loads(r.read() or b"[]")
     except urllib.error.HTTPError as e:
-        raise Missing("Zotero 没认出这个文件，请确认是 RIS 或 BibTeX" if e.code == 400 else "Zotero 没有收下（%d），请直接在 Zotero 里导入" % e.code)
+        raise Missing("文件格式无法识别，请使用 RIS 或 BibTeX" if e.code == 400 else "Zotero 导入失败（%d），请在 Zotero 中导入" % e.code)
     except OSError:
-        raise Missing("Zotero 没有打开。先打开 Zotero，再导入一次")
+        raise Missing("Zotero 未启动，请启动后重新导入")
     return len(got) if isinstance(got, list) else 1
+
+
+# ---------- 改 Zotero 的标签：用 Zotero 10 起自带的本机接口，由 Zotero 自己写，也由它自己同步到别的设备 ----------
+class ZoteroTags:
+    """第一次写之前 Zotero 会弹窗问用户，选了“始终允许”才把钥匙记在 keyfile 里。每次改动的前后都记一行在 ledger。"""
+
+    def __init__(self, keyfile, ledger, port=ZPORT):
+        self.keyfile, self.ledger, self.port, self.lock = keyfile, ledger, port, threading.Lock()
+
+    def call(self, path, body=None, timeout=30, **head):
+        """返回 (状态码, 响应头, 内容)。连不上时状态码是 0。"""
+        h = {"User-Agent": "research-secretary", "Zotero-API-Version": "3", **{k.replace("_", "-"): v for k, v in head.items()}}
+        if body is not None:
+            h["Content-Type"] = "application/json"
+        req = urllib.request.Request("http://127.0.0.1:%d/api/%s" % (self.port, path), None if body is None else json.dumps(body).encode("utf-8"), h)
+        try:
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=timeout) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers, e.read()
+        except OSError:
+            return 0, {}, b""
+
+    def key(self, sid):
+        try:
+            k = json.loads(self.keyfile.read_text("utf-8"))
+            return k["key"] if k.get("server") == sid else ""
+        except (OSError, ValueError, KeyError):
+            return ""
+
+    def ask(self, sid):
+        """请 Zotero 弹窗问用户。返回 (钥匙, 没成的原因)。"""
+        c, _, b = self.call("local/authorize", {"appName": "我的科研管理系统"}, 180, Zotero_Server_ID=sid)
+        if c != 200:
+            return "", "denied" if c == 403 else "busy" if c == 429 else "auth"
+        k = json.loads(b)
+        if k.get("remember"):
+            tmp = self.keyfile.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"key": k["key"], "server": sid}), "utf-8")
+            os.replace(tmp, self.keyfile)
+        return k["key"], ""
+
+    def push(self, items, ask):
+        """items: [{key, lib, add, del}]。只动列出来的标签，这一篇其余的标签照旧。"""
+        items = [{"key": x["key"], "lib": int(x.get("lib") or 0), "add": [t.strip() for t in x.get("add") or [] if t.strip()], "del": list(x.get("del") or [])}
+                 for x in items if re.fullmatch(r"[A-Z0-9]{8}", str(x.get("key")))]
+        with self.lock:
+            c, h, _ = self.call("")
+            ver = h.get("X-Zotero-Version") or ""
+            out = {"state": "ok", "ver": ver, "done": {}, "fail": {}}
+            if not c:
+                return dict(out, state="off")
+            if int((re.match(r"\d+", ver) or ["0"])[0]) < 10:
+                return dict(out, state="old")
+            if c == 403:
+                return dict(out, state="closed")
+            sid = h.get("Zotero-Server-ID")
+            if c != 200 or not sid:
+                return dict(out, state="error", msg="Zotero 无响应（%d）" % c)
+            key = self.key(sid)
+            for lib in {x["lib"] for x in items}:
+                l = [x for x in items if x["lib"] == lib]
+                for i in range(0, len(l), 50):
+                    key, bad = self._some(l[i:i + 50], "groups/%d" % lib if lib else "users/0", sid, key, ask, out)
+                    if bad:
+                        return dict(out, state=bad)
+            return out
+
+    def _some(self, todo, where, sid, key, ask, out):
+        for _ in range(4):                                   # 写的时候 Zotero 里正好也改了这一篇，就重读再写
+            c, _h, b = self.call("%s/items?itemKey=%s" % (where, ",".join(x["key"] for x in todo)), Zotero_Server_ID=sid)
+            if c != 200:
+                return key, "off" if not c else "error"
+            now = {o["key"]: o for o in json.loads(b)}
+            send = []
+            for x in todo:
+                o = now.get(x["key"])
+                if not o:
+                    out["fail"][x["key"]] = "Zotero 中未找到该文献"
+                    continue
+                old = o["data"].get("tags") or []
+                new = [t for t in old if t["tag"] not in x["del"] or t["tag"] in x["add"]]
+                new += [{"tag": t} for t in dict.fromkeys(x["add"]) if t not in {y["tag"] for y in new}]
+                if new == old:
+                    out["done"][x["key"]] = [t["tag"] for t in old]
+                else:
+                    send.append((x, old, new, o["version"]))
+            if not send:
+                return key, ""
+            if not key:
+                if not ask:
+                    return "", "auth"
+                key, bad = self.ask(sid)
+                if bad:
+                    return "", bad
+            c, _h, b = self.call("%s/items" % where, [{"key": x["key"], "version": v, "tags": n} for x, _o, n, v in send], 60, Zotero_Server_ID=sid, Zotero_API_Key=key)
+            if c == 401:                                     # 钥匙作废了，或者上次选的是只允许一次
+                key, todo = "", [x for x, *_ in send]
+                continue
+            if c != 200:
+                return key, "off" if not c else "error"
+            r = json.loads(b)
+            todo = []
+            for i, (x, old, new, _v) in enumerate(send):
+                f = (r.get("failed") or {}).get(str(i))
+                if f and f.get("code") == 412:
+                    todo.append(x)
+                elif f:
+                    out["fail"][x["key"]] = str(f.get("message") or "Zotero 写入失败")
+                else:
+                    out["done"][x["key"]] = [t["tag"] for t in new]
+                    with self.ledger.open("a", encoding="utf-8") as g:
+                        g.write(json.dumps({"at": datetime.datetime.now().isoformat(timespec="seconds"), "key": x["key"], "old": [t["tag"] for t in old], "new": [t["tag"] for t in new]}, ensure_ascii=False) + "\n")
+            if not todo:
+                return key, ""
+        for x in todo:
+            out["fail"][x["key"]] = "Zotero 正在修改该文献，请稍后重试"
+        return key, ""
 
 
 # ---------- PDF 批注 ----------
@@ -406,7 +525,7 @@ class Vault:
 
     def index(self, base):
         if not base.is_dir():
-            raise Missing("找不到 Obsidian 库：%s" % base)
+            raise Missing("未找到 Obsidian 库：%s" % base)
         out, seen = [], set()
         with self.lock:
             for top, dirs, files in os.walk(base):
@@ -477,14 +596,14 @@ def inside(base, rel):
 def read_note(base, rel):
     p = inside(base, rel)
     if p.suffix.lower() != ".md" or not p.is_file():
-        raise Missing("这篇笔记已经移走或改名了")
+        raise Missing("笔记已移动或重命名")
     return p.read_bytes()[:1_500_000].decode("utf-8-sig", "replace").replace("\r\n", "\n")
 
 
 def open_note(base, rel):
     p = inside(base, rel)
     if not p.is_file():
-        raise Missing("这篇笔记已经移走或改名了")
+        raise Missing("笔记已移动或重命名")
     launch("obsidian://open?path=" + urllib.parse.quote(str(p), safe=""))
 
 
@@ -510,7 +629,7 @@ def new_note(vault, base, kind, name, text):
         with p.open("x", encoding="utf-8", newline="\n") as h:
             h.write(text)
     except FileExistsError:
-        raise Missing("Obsidian 里已经有 %s，没有改动它" % rel)
+        raise Missing("Obsidian 中已存在 %s，未作修改" % rel)
     return rel
 
 
