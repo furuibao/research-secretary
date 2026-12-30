@@ -815,7 +815,7 @@ function helpPage(){const T=[],h=hlp?md(hlp.replace(/^#\s.*\n/,'')).replace(/<h4
  return head('help','使用说明','<button data-hpo>打开这个文件</button>')+`<div class="hpw"><nav class="hpt" aria-label="目录">${T.map((t,i)=>`<button data-jump="hp-${i+1}">${t}</button>`).join('')}</nav><article class="card md hpx">${h}</article></div>`}
 
 /* ---------- 外框：左边的目录、左下角的菜单、右边的 Claude ---------- */
-const VER='6.1',PGS=[...NAV.map(n=>n[0]),'set','help'];
+const VER='1.1',PGS=[...NAV.map(n=>n[0]),'set','help'];
 /* 目录里每个模块下面的分页，和页面顶上的分页是同一套 */
 const SUBN={study:[['papers','论文与项目'],['tasks','计划'],['marks','日历与时间线'],['ch','论文正文'],['files','文件与代码']],thes:[['sum','总览'],['ch','章节'],['plan','计划'],['fig','图表和数字'],['doc','资料和记录']],meet:[['log','每次讨论'],['all','全部意见']],lit:[['lib','文献库'],['week','每周阅读'],['tag','标签与关键词'],['know','知识积累']],write:[['snip','写作素材'],['ob','Obsidian 笔记']],stat:[['num','总览'],['day','每日记录'],['week','每周复盘'],['rep','报告']]};
 const nvx=ls.get('nvx',{}),nvOn=k=>nvx[k]??k===page,subOf=k=>k==='thes'&&!(zCur()&&isTh(zCur()))?[]:SUBN[k]||[];

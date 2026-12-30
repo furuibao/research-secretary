@@ -2,7 +2,7 @@
 
 A local app that keeps a PhD student's research in one place: papers and projects, the dissertation, tasks, milestones, literature, notes, daily logs and weekly reviews. It reads the files you already have and turns them into progress. The interface is in Chinese.
 
-Current version: 9.2 (2026-12-29)
+Current version: 1.1 (2026-12-29)
 
 ## Modules
 
