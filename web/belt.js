@@ -1,90 +1,113 @@
-/* 首页顶上的图：季节跟本机日期，天色跟本机时间和日出日落，云、雨、雪、雾、风和积雪跟当地天气。只代表今天，树是风景。
-   树和卫星的模型来自 forest.js；日期和天气由 app.js 给。 */
-import { T, crown, trunk, merge, satellite, scanned, noise2, ss, clamp } from './forest.js';
+/* 首页顶上的图：季节跟本机日期，天色和月相跟本机时间，云、雨、雪、雾、风和积雪跟当地天气。只代表今天，树是风景。
+   全部用矢量路径画，按屏幕的实际像素出图，放大窗口或高分屏都清晰。景物只在尺寸变化时画一次，卫星和雨雪在上面另一层。 */
+const TAU = Math.PI * 2, clamp = (x, a, b) => Math.min(b, Math.max(a, x)), mixn = (a, b, t) => a + (b - a) * t;
+const ease = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); }, rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)), mix = (a, b, t) => a.map((x, i) => mixn(x, b[i], t)), mul = (a, k) => a.map(x => Math.min(255, x * k)), css = (c, a = 1) => `rgba(${c.map(Math.round).join()},${a})`;
+let sd = 7; const rnd = () => (sd = sd * 16807 % 2147483647) / 2147483647, seed = n => { sd = n; };
+const hash = (i, s) => { const x = Math.sin(i * 127.1 + s * 311.7) * 43758.5453; return x - Math.floor(x); }, noise = (x, s) => { const i = Math.floor(x), f = x - i, u = f * f * (3 - 2 * f); return mixn(hash(i, s), hash(i + 1, s), u); };
+const fbm = (x, s, n) => { let v = 0, k = .5; for (let i = 0; i < n; i++) { v += k * noise(x, s + i); x *= 2.07; k *= .5; } return v; };
+const fbm2 = (x, s, n) => { let v = 0, k = .5; for (let i = 0; i < n; i++) { v += k * (1 - Math.abs(2 * noise(x, s + i) - 1)); x *= 2.07; k *= .47; } return v; };
 
-const TAU = Math.PI * 2, C = x => new T.Color(x);
-let sd = 5; const rnd = () => (sd = sd * 16807 % 2147483647) / 2147483647;
-/* 一年里的颜色：[月份, 地面, 树冠, 叶量]。冬天是没有雪的样子，积雪另外盖上去 */
-const YEAR = [[0, '#8f8562', '#9a8674', .7], [1.7, '#8e8a5e', '#a08c76', .72], [2.6, '#93905f', '#b7a184', .78], [3.5, '#7f9c4c', '#e2a9bd', .86], [4.4, '#6c9a46', '#9cc65c', .95], [5.6, '#4b8440', '#4f9a48', 1], [7.6, '#477a3d', '#3b8544', 1], [8.7, '#8d9147', '#b9b04a', .98], [9.5, '#a98342', '#dd9a35', .94], [10.3, '#8f6e44', '#c75f32', .88], [11, '#97805a', '#a97f62', .8], [11.6, '#8f8360', '#a08469', .73], [12, '#8f8562', '#9a8674', .7]].map(([m, g, t, l]) => [m, C(g), C(t), l]);
-function season(m, k, out) { m = (m + 12) % 12; let i = 1; while (YEAR[i][0] < m) i++; const a = YEAR[i - 1], b = YEAR[i], t = (m - a[0]) / (b[0] - a[0]); return k === 3 ? a[3] + (b[3] - a[3]) * t : out.copy(a[k]).lerp(b[k], t); }
-/* 天色：[钟点, 天顶, 中间, 地平线, 太阳光, 太阳强度, 环境光, 星星] */
-const SKY = [[0, '#071026', '#13284c', '#2c4a66', '#b9ceff', 2.2, 1.7, 1], [5, '#0a1630', '#1d3358', '#54607a', '#a9c4ff', 1.4, 1.0, .9], [6.6, '#1b3560', '#6a6a8c', '#f0a878', '#ffb98a', 2.2, 1.3, .3], [8.5, '#2c6a94', '#6fa6bd', '#e6e2cf', '#ffe6c0', 3.0, 1.7, 0], [15.5, '#2a6d98', '#74abc0', '#dfe8dc', '#fff0d2', 3.1, 1.8, 0], [17.2, '#24406f', '#93709a', '#f7a767', '#ffab6a', 2.7, 1.4, .1], [18.8, '#101f44', '#38406f', '#a46a76', '#d9a3b4', 1.7, 1.1, .6], [20.5, '#071026', '#13284c', '#2c4a66', '#b9ceff', 2.2, 1.7, 1], [24, '#071026', '#13284c', '#2c4a66', '#b9ceff', 2.2, 1.7, 1]];
-function sky(h) { let i = 1; while (i < SKY.length - 1 && SKY[i][0] < h) i++; const a = SKY[i - 1], b = SKY[i], t = clamp((h - a[0]) / (b[0] - a[0]), 0, 1); return a.map((x, k) => k === 0 ? h : typeof x === 'string' ? C(x).lerp(C(b[k]), t) : x + (b[k] - x) * t); }
+/* 一年里的颜色：[月份, 地面, 阔叶树, 叶量]，叶量 0 是落光的 */
+const YEAR = [[0, '#8f9478', '#8a7260', 0], [2.3, '#8f9160', '#a48c70', .05], [3.1, '#86a052', '#e7b3c4', .6], [4, '#76a058', '#a3c26a', .9], [5.6, '#588950', '#5f9a58', 1], [7.8, '#547f4c', '#4d8850', 1], [8.8, '#8c974a', '#c2b448', .95], [9.6, '#a98a46', '#d99a45', .9], [10.4, '#957648', '#bd6a42', .6], [11.2, '#8f8a66', '#95694c', .06], [12, '#8f9478', '#8a7260', 0]].map(([m, g, t, l]) => [m, rgb(g), rgb(t), l]);
+const season = m => { m = (m % 12 + 12) % 12; let i = 1; while (YEAR[i][0] < m) i++; const a = YEAR[i - 1], b = YEAR[i], t = (m - a[0]) / (b[0] - a[0]); return { g: mix(a[1], b[1], t), t: mix(a[2], b[2], t), l: mixn(a[3], b[3], t) }; };
+/* 天色：[钟点, 天顶, 中间, 地平线, 照在景物上的光, 亮度, 星星] */
+const SKY = [[0, '#0c1a3a', '#1d4270', '#5d93ac', '#9cc4ee', .60, 1], [5, '#0d1a38', '#24406a', '#6d7f98', '#a9c0e4', .62, .8], [6.6, '#27477a', '#8a84a4', '#f6b98a', '#ffcfa6', .74, .15], [8.5, '#3f86b8', '#8fc3d8', '#ece8d4', '#fff0d6', 1, 0], [15.5, '#3b82b4', '#8cc2d6', '#e6ecde', '#fff4e0', 1, 0], [17.2, '#2f4f86', '#a07fa2', '#fbb078', '#ffc494', .8, .05], [18.8, '#14264f', '#46507f', '#c0808a', '#d2b4cc', .64, .5], [20.5, '#0c1a3a', '#1d4270', '#5d93ac', '#9cc4ee', .60, 1], [24, '#0c1a3a', '#1d4270', '#5d93ac', '#9cc4ee', .60, 1]].map(r => r.map(x => typeof x === 'string' ? rgb(x) : x));
+const sky = h => { let i = 1; while (i < SKY.length - 1 && SKY[i][0] < h) i++; const a = SKY[i - 1], b = SKY[i], t = clamp((h - a[0]) / (b[0] - a[0]), 0, 1); return a.map((x, k) => Array.isArray(x) ? mix(x, b[k], t) : mixn(x, b[k], t)); };
+const moonAge = () => ((Date.now() / 864e5 - 10962.76) / 29.530588 % 1 + 1) % 1;
+
+/* 云杉：一层层下垂的枝，左右不对称；迎光一侧亮一点，积雪落在枝上 */
+function spruce(g, x, y, h, col, lit, snow, fine) {
+  const n = Math.round(clamp(h / (fine ? 5 : 4.5), 5, 17)), w = h * (.17 + rnd() * .05), L = [], R = [], top = y - h;
+  for (let i = 1; i <= n; i++) { const t = i / n, yy = top + h * (.05 + .87 * Math.pow(t, .94)), r = w * Math.pow(t, .82); for (const [A, s] of [[L, -1], [R, 1]]) { const o = r * (.8 + rnd() * .34); A.push([x + s * o, yy + h * .012 * (1 + rnd())], [x + s * o * (i < n ? .46 : .2), yy - h * .012]); } }
+  const path = (A, B) => { g.beginPath(); g.moveTo(x, top); for (const p of A) g.lineTo(...p); if (B) for (const p of B.slice().reverse()) g.lineTo(...p); else g.lineTo(x, y - h * .07); g.closePath(); };
+  g.fillStyle = css(mul(col, .62)); g.fillRect(x - Math.max(.5, h * .012), y - h * .1, Math.max(1, h * .024), h * .1);
+  g.fillStyle = css(col); path(L, R); g.fill(); g.fillStyle = css(lit); path(L); g.fill();
+  if (fine) { g.lineCap = 'round'; g.lineWidth = Math.max(.6, h * .006); g.strokeStyle = css(mul(col, .66), .75); g.beginPath(); for (const A of [L, R]) for (let i = 2; i < A.length; i += 2) { const [a, b] = A[i], s = a < x ? -1 : 1; g.moveTo(x + s * w * .06, b - h * .03); g.quadraticCurveTo(mixn(x, a, .5), b - h * .012, mixn(x, a, .9), b - h * .002); } g.stroke(); }
+  if (snow > .08) { g.strokeStyle = g.fillStyle = css(mix(lit, [240, 246, 250], .82), clamp(.35 + snow, 0, .96)); g.lineCap = 'round'; g.lineWidth = Math.max(.7, h * .017 * (.6 + snow)); g.beginPath(); for (const A of [L, R]) for (let i = 0; i < A.length; i += 2) { const [a, b] = A[i]; g.moveTo(a, b - h * .008); g.quadraticCurveTo(mixn(a, x, .4), b - h * .034, mixn(a, x, .68), b - h * .036); } g.stroke(); }
+}
+/* 阔叶树：先长枝，再按叶量加叶；冬天就是清楚的枝条 */
+function broad(g, x, y, h, bark, leaf, amt, depth, snow) {
+  const tips = [], seg = []; const grow = (x, y, a, l, w, d) => { const X = x + Math.cos(a) * l, Y = y + Math.sin(a) * l; seg.push([x, y, X, Y, w, a]); if (d <= 0) { tips.push([X, Y]); return; } if (d < depth) tips.push([X, Y]); const k = d > 1 && rnd() < .55 ? 3 : 2, sp = .3 + rnd() * .2; for (let i = 0; i < k; i++) grow(X, Y, a + (i - (k - 1) / 2) * sp * 1.55 + (rnd() - .5) * .3 - Math.cos(a) * .1, l * (.68 + rnd() * .16), w * (k === 3 ? .56 : .66), d - 1); };
+  grow(x, y, -Math.PI / 2 + (rnd() - .5) * .1, h * .3, h * .034, depth); g.lineCap = 'round'; g.strokeStyle = css(bark);
+  for (const s of seg) { g.lineWidth = Math.max(.55, s[4]); g.beginPath(); g.moveTo(s[0], s[1]); g.lineTo(s[2], s[3]); g.stroke(); }
+  if (snow > .15 && amt < .3) { g.strokeStyle = css([238, 245, 250], clamp(.3 + snow * .6, 0, .9)); for (const s of seg) if (Math.abs(Math.cos(s[5])) > .3 && s[4] > .6) { g.lineWidth = Math.max(.5, s[4] * .5); g.beginPath(); g.moveTo(s[0], s[1] - s[4] * .5); g.lineTo(s[2], s[3] - s[4] * .5); g.stroke(); } }
+  if (amt > .15) { const N = Math.round((depth > 3 ? 210 : depth > 2 ? 90 : 34) * amt), E = [], rx = h * (.23 + rnd() * .06), ry = h * .33, cy = y - h * .62; for (let i = 0; i < N; i++) { const a = rnd() * TAU, d = Math.sqrt(rnd()), k = 1 + .16 * Math.sin(a * 3 + h) + .08 * Math.sin(a * 7 + x); E.push([x + Math.cos(a) * d * rx * k, cy + Math.sin(a) * d * ry * k, rnd()]); }
+    const R = h * (depth > 3 ? .034 : depth > 2 ? .05 : .085); E.sort((p, q) => q[1] - q[0] * .5 - p[1] + p[0] * .5); const n = 5; for (let j = 0; j < n; j++) { const k = mixn(.62, 1.22, j / (n - 1)); g.fillStyle = css(mix(mul(leaf, k), [240, 246, 250], snow * (.2 + .12 * j))); g.beginPath(); for (let i = Math.floor(N * j / n); i < N * (j + 1) / n; i++) { const [X, Y, r] = E[i], z = R * (.6 + r * .8); g.moveTo(X + z, Y); g.arc(X, Y, z, 0, TAU); } g.fill(); } }
+}
 
 export function belt(o) {
-  sd = 5;
-  const wx = { cloud: .25, rain: 0, snow: 0, fog: 0, thunder: 0, wind: 8, cover: 0, ...o.wx }, wet = Math.max(wx.rain, wx.snow), SNOW = C('#e3ebef');
-  const n = 113, STEP = .66, LEN = 35, X = i => (i - (n - 1) / 2) * STEP, mAt = () => o.month;
-  const re = new T.WebGLRenderer({ antialias: true }); re.toneMapping = T.ACESFilmicToneMapping; re.toneMappingExposure = 1.05; re.shadowMap.enabled = true; re.shadowMap.type = T.PCFSoftShadowMap; re.shadowMap.autoUpdate = false;
-  const cv = re.domElement; cv.className = 'fcv'; cv.setAttribute('role', 'img'); cv.setAttribute('aria-label', o.label || '今天的天气');
-  const sc = new T.Scene(), cam = new T.PerspectiveCamera(19, 4, .5, 200), K = sky(o.hour);
-  /* 云多了天色发灰、光变弱、星星看不见；下雨更暗，下雪和起雾更亮 */
-  { const l = x => .3 * x.r + .55 * x.g + .15 * x.b, k = clamp(wx.cloud, 0, 1) ** 2 * .88, v = (l(K[1]) + l(K[2]) + l(K[3])) / 3 * (1 - .3 * wx.rain - .12 * wx.snow + .06 * wx.fog); [[1, .8], [2, 1], [3, 1.16]].forEach(([i, s]) => K[i].lerp(new T.Color(v * s * .93, v * s, v * s * 1.08), Math.max(k, wx.fog * .9))); K[5] *= 1 - .72 * Math.max(k, wx.fog * .8); K[6] *= 1 + .12 * k; K[7] *= Math.max(0, 1 - 1.15 * Math.max(wx.cloud ** 1.5, wx.fog)); }
-  sc.fog = new T.Fog(K[3], 24 - 5 * wet - 10 * wx.fog, 62 - 16 * wet - 26 * wx.fog);
-  const U = { uTime: { value: 0 }, uWind: { value: o.still ? 0 : clamp(.5 + wx.wind / 16, .5, 3) }, uSat: { value: [new T.Vector4(), new T.Vector4(0, 0, 0, 0)] }, uDir: { value: [new T.Vector4(1, 0, 5, .5), new T.Vector4(1, 0, 1, 1)] } };
-  sc.add(new T.HemisphereLight(K[2].clone().lerp(C('#fff'), .45), '#5d5a44', K[6] * 1.25)); const sun = new T.DirectionalLight(K[4], K[5]); sun.position.set(-14, 9, 9); sun.castShadow = true; sun.shadow.mapSize.set(4096, 1024); Object.assign(sun.shadow.camera, { left: -38, right: 38, top: 8, bottom: -8, near: 1, far: 60 }); sun.shadow.bias = -.0006; sun.shadow.normalBias = .03; sc.add(sun); sc.add(sun.target);
+  const wx = { cloud: .25, rain: 0, snow: 0, fog: 0, thunder: 0, wind: 8, cover: 0, ...o.wx }, wet = Math.max(wx.rain, wx.snow), S = season(o.month), K = sky(o.hour), WHITE = [238, 244, 248];
+  /* 云多了天色发灰、星星看不见 */
+  { const k = clamp(wx.cloud, 0, 1) ** 2 * .72, l = c => .3 * c[0] + .55 * c[1] + .15 * c[2]; for (const [i, s] of [[1, .9], [2, .96], [3, 1]]) { const v = l(K[i]) * s * (1 - .16 * wx.rain); K[i] = mix(K[i], [v * .95, v, v * 1.06], Math.max(k, wx.fog * .7)); } K[5] *= 1 - .2 * k - .1 * wx.rain; K[6] *= Math.max(0, 1 - 1.2 * Math.max(wx.cloud ** 1.6, wx.fog)); }
+  const night = clamp((.82 - K[5]) / .22, 0, 1), haze = mix(K[3], K[2], .25);
+  /* 物体的颜色：先照上现在的光，再按远近混入空气的颜色 */
+  const tone = (c, far = 0, k = 1) => mix(mul(c.map((x, i) => x * mixn(1, K[4][i] / 255, .5 + .4 * night)), K[5] * k), haze, clamp(far + .4 * wx.fog * (far + .25) + .12 * wet * far, 0, .95));
+  const cv = document.createElement('canvas'), fx = document.createElement('canvas'), el = document.createElement('div'); el.className = 'blt'; el.setAttribute('role', 'img'); el.setAttribute('aria-label', o.label || '今天的天气'); el.append(cv, fx);
+  const g = cv.getContext('2d'), f = fx.getContext('2d'); let W = 0, H = 0, px = 1, run = 0, last = 0, ts = o.still ? 34 : 12, stars = [], fall = [], air = '';
 
-  /* 天空 */
-  const dome = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({ depthTest: false, depthWrite: false, fog: false, uniforms: { a: { value: K[1] }, b: { value: K[2] }, c: { value: K[3] }, st: { value: K[7] }, cl: { value: wx.cloud }, fl: { value: 0 }, uTime: U.uTime, asp: { value: 4 } },
-    vertexShader: 'varying vec2 v;void main(){v=position.xy*.5+.5;gl_Position=vec4(position.xy,1.,1.);}',
-    fragmentShader: `varying vec2 v;uniform vec3 a,b,c;uniform float st,uTime,asp,cl,fl;float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);}
-float fb(vec2 p){float s=0.,k=.5;for(int i=0;i<5;i++){s+=k*n(p);p=p*2.03+7.;k*=.5;}return s;}
-void main(){float y=clamp((v.y-.36)/.64,0.,1.);vec3 q=mix(c,b,smoothstep(0.,.42,y));q=mix(q,a,smoothstep(.3,1.,y));vec2 p=vec2(v.x*asp,v.y);
- float k=fb(vec2(p.x*1.6+uTime*.006,p.y*6.));q=mix(q,mix(c,vec3(1.),.25),smoothstep(.62-.32*cl,.88-.22*cl,k)*(.18+.5*cl)*(1.-st*.6)*smoothstep(1.25,.5,y+.1));q*=1.-.34*cl*cl*smoothstep(.62,.3,fb(vec2(p.x*1.1-uTime*.004+4.,p.y*4.)));q+=fl*vec3(.5,.56,.7)*(.4+.6*k);
- float bd=p.y-.30-p.x*.13,mw=exp(-bd*bd*26.);q+=st*mw*(.10+.30*pow(fb(p*3.2),2.))*vec3(.62,.72,1.);
- vec2 g=p*46.,i=floor(g);float r=h(i),s=step(.93,r);vec2 o=fract(g)-.5-(vec2(h(i+3.),h(i+9.))-.5)*.6;q+=st*s*smoothstep(.16+.12*h(i+5.),0.,length(o))*(.45+.55*sin(uTime*(.5+r*2.)+r*90.))*smoothstep(0.,.35,y)*(.35+h(i+1.));
- gl_FragColor=vec4(q,1.);
- #include <colorspace_fragment>
- }` })); dome.frustumCulled = false; dome.renderOrder = -10; sc.add(dome);
+  function ridge(y0, amp, wave, s, oct) { const P = []; for (let x = -4; x <= W + 4; x += 2) P.push([x, y0 - amp * (oct > 4 ? mixn(.42, 1, ease((x - 210) / 260)) : 1) * ((oct > 4 ? 1.75 * fbm2(x / wave + s * 9, s, oct) - .55 : fbm(x / wave + s * 9, s, oct) * 2 - .95))]); return P; }
+  const at = (P, x) => P[clamp(Math.round((x + 4) / 2), 0, P.length - 1)][1];
+  function fillR(P, top, bot, yb) { g.beginPath(); g.moveTo(-4, H + 4); for (const p of P) g.lineTo(...p); g.lineTo(W + 4, H + 4); g.closePath(); const y = Math.min(...P.map(p => p[1])), q = g.createLinearGradient(0, y, 0, yb); q.addColorStop(0, css(top)); q.addColorStop(1, css(bot)); g.fillStyle = q; g.fill(); }
 
-  /* 远山，一层比一层淡 */
-  [[-34, 5.2, .56, 3], [-25, 3.7, .3, 8]].forEach(([z, h, f, s]) => { const p = [], c = [], ix = [], q = new T.Color(); for (let i = 0; i <= 480; i++) { const x = (i / 480 - .5) * 260, y = h * (.35 + .75 * noise2(x * .09 + s, s) + .22 * noise2(x * .34, s + 4) + .05 * noise2(x * 1.7, s)) - 1; p.push(x, y, z, x, -4, z); q.set('#3f6260').lerp(SNOW, wx.cover * .35).lerp(K[3], Math.min(.94, f * .8 + .22 * wet + .5 * wx.fog)); c.push(q.r, q.g, q.b, q.r, q.g, q.b); if (i < 480) { const t = i * 2; ix.push(t, t + 1, t + 2, t + 1, t + 3, t + 2); } }
-    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(p, 3)); g.setAttribute('color', new T.Float32BufferAttribute(c, 3)); g.setIndex(ix); sc.add(new T.Mesh(g, new T.MeshBasicMaterial({ vertexColors: true, fog: false, side: T.DoubleSide }))); });
+  function paint() {
+    const u = H / 380; seed(11); g.setTransform(px, 0, 0, px, 0, 0);
+    /* 天空 */
+    { const q = g.createLinearGradient(0, 0, 0, H * .62); q.addColorStop(0, css(K[1])); q.addColorStop(.55, css(K[2])); q.addColorStop(1, css(K[3])); g.fillStyle = q; g.fillRect(0, 0, W, H); }
+    stars = []; if (K[6] > .05) { const N = Math.round(W * H * .42 / 1500); for (let i = 0; i < N; i++) { const y = Math.pow(rnd(), 1.3) * H * .42, r = .35 + Math.pow(rnd(), 5) * 1.05, a = K[6] * (.35 + rnd() * .6) * (1 - y / (H * .5)); if (r > .8) stars.push([rnd() * W, y, r, a, rnd() * TAU]); else { g.fillStyle = css([226, 236, 255], a); g.beginPath(); g.arc(rnd() * W, y, r, 0, TAU); g.fill(); } } }
+    /* 月亮按当天的月相画；太阳跟着钟点走 */
+    const day = clamp((o.hour - 6.2) / 12, 0, 1), clear = clamp(1.25 - wx.cloud * 1.1 - wx.fog, 0, 1);
+    if (K[6] > .3 && clear > .15) { const p = moonAge(), x = W * .7, y = H * .24, r = 13 * u, c = Math.cos(p * TAU), d = p < .5 ? 1 : -1; if ((1 - c) / 2 > .04) { g.save(); g.translate(x, y); g.rotate(-.35); g.fillStyle = css([246, 240, 222], .95 * clear); g.beginPath(); g.arc(0, 0, r, -Math.PI / 2, Math.PI / 2, d < 0); g.ellipse(0, 0, r * Math.abs(c), r, 0, Math.PI / 2, -Math.PI / 2, d > 0 ? c > 0 : c < 0); g.fill(); g.restore(); } }
+    else if (o.hour > 6.2 && o.hour < 18.2 && clear > .2) { const x = W * (.3 + .5 * day), y = H * (.40 - .26 * Math.sin(day * Math.PI)), r = 13 * u, q = g.createRadialGradient(x, y, r, x, y, r * 9); q.addColorStop(0, css([255, 246, 220], .42 * clear)); q.addColorStop(1, css([255, 246, 220], 0)); g.fillStyle = q; g.fillRect(x - r * 9, y - r * 9, r * 18, r * 18); g.fillStyle = css([255, 250, 234], clear); g.beginPath(); g.arc(x, y, r, 0, TAU); g.fill(); }
+    /* 云：一缕缕细长的层云，云量大时连成片 */
+    if (wx.cloud > .12) { const N = Math.round(W / 210 * (.5 + wx.cloud * 3.4)), top = mix(mul(mix([255, 255, 255], K[3], .3), mixn(1, .62, night) * (1 - .16 * wx.rain)), K[2], .12); for (let i = 0; i < N; i++) { const x = rnd() * W, y = H * (.04 + .33 * rnd()), n = 2 + Math.round(rnd() * 2), al = (.13 + .24 * wx.cloud) * (1 - .35 * night); for (let k = 0; k < n; k++) { const w = (90 + rnd() * 210) * u * (1 + wx.cloud * .8), h = (2.2 + rnd() * 3.6) * u * (1 + wx.cloud * 1.5), X = x + (rnd() - .5) * w * .7, Y = y + k * h * .85, l = X - w / 2, q = g.createLinearGradient(l, 0, l + w, 0); q.addColorStop(0, css(top, 0)); q.addColorStop(.3, css(top, al)); q.addColorStop(.65, css(top, al)); q.addColorStop(1, css(top, 0)); g.fillStyle = q; g.beginPath(); g.moveTo(l, Y); g.bezierCurveTo(l + w * .25, Y - h * 1.1, l + w * .6, Y - h * .9, l + w, Y); g.bezierCurveTo(l + w * .7, Y + h * .55, l + w * .3, Y + h * .45, l, Y); g.fill(); } } }
 
-  /* 地面，颜色是现在的季节，有积雪就盖上白 */
-  const high = (x, z) => .28 * noise2(x * .22 + 9, z * .3) + .1 * noise2(x * .8, z * .8 + 3) + (z < -2 ? (-z - 2) * .085 : 0) - .2;
-  { const A = 420, B = 40, p = [], c = [], ix = [], q = new T.Color(), e = new T.Color(); for (let j = 0; j <= B; j++) for (let i = 0; i <= A; i++) { const x = (i / A - .5) * 170, z = 11 - Math.pow(j / B, 1.2) * 33; p.push(x, high(x, z), z); season(mAt() + (noise2(x * .3, z * .4) - .5) * .7, 1, q); q.multiplyScalar(.74 + .36 * noise2(x * 1.6, z * 1.6)); q.lerp(SNOW, clamp(wx.cover * 1.5 - .5 * noise2(x * .9 + 5, z * .9), 0, 1) * .92); c.push(q.r, q.g, q.b); if (j < B && i < A) { const t = j * (A + 1) + i; ix.push(t, t + 1, t + A + 1, t + 1, t + A + 2, t + A + 1); } }
-    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(p, 3)); g.setAttribute('color', new T.Float32BufferAttribute(c, 3)); g.setIndex(ix); g.computeVertexNormals(); const m = new T.Mesh(g, scanned(new T.MeshStandardMaterial({ vertexColors: true, roughness: 1 }), U, '.3')); m.receiveShadow = true; sc.add(m); }
+    /* 远山三层，近的一层有明暗面和雪线 */
+    const rock = mix([74, 108, 120], S.g, .18), sn = Math.max(wx.cover, o.month < 2.6 || o.month > 10.6 ? .35 : 0);
+    [[.50, .25, 300, 3, .74], [.535, .19, 210, 6, .54], [.56, .11, 150, 8, .34]].forEach(([y, a, w, s, far], i) => { const P = ridge(H * y, H * a, w * u, s, 6), c = tone(rock, far); fillR(P, c, mix(c, haze, .55), H * .6);
+      if (i < 2) { g.fillStyle = css(mix(c, tone(WHITE, far * .6, 1.05), .3 + .6 * sn), .85); const pk = []; for (let k = 12; k < P.length - 12; k++) if (P[k][1] < H * (y - a * .12) && P.slice(k - 12, k + 13).every(p => p[1] >= P[k][1])) pk.push(k); if (sn > .05) for (const k of pk) { const D = H * a * (.16 + .3 * sn); g.beginPath(); let l = k, r = k; while (l > 1 && P[l][1] < P[k][1] + D) l--; while (r < P.length - 2 && P[r][1] < P[k][1] + D) r++; g.moveTo(...P[l]); for (let j = l; j <= r; j++) g.lineTo(...P[j]); const z = 7; for (let j = 1; j < z; j++) g.lineTo(mixn(P[r][0], P[l][0], j / z), P[k][1] + D * (j % 2 ? .55 : 1) + (rnd() - .5) * 3); g.closePath(); g.fill(); } } });
 
-  const D = new T.Object3D(), q = new T.Color(), inst = (g, l, sway, sh, veg = '.9') => { const e = new T.InstancedMesh(g, scanned(new T.MeshStandardMaterial({ vertexColors: true, roughness: .85, flatShading: true }), U, veg, sway), Math.max(1, l)); e.count = l; e.frustumCulled = false; e.castShadow = sh; e.receiveShadow = true; sc.add(e); return e; };
-  const set = (e, i, x, y, z, s, sx, r) => { D.position.set(x, y, z); D.rotation.set(0, r, 0); D.scale.set(s * sx, s, s * sx); D.updateMatrix(); e.setMatrixAt(i, D.matrix); };
-  /* 背后的林子，只是风景 */
-  { const L = [[], []]; for (let i = 0; i < 2600; i++) { const x = (rnd() - .5) * 156, z = -2.6 - Math.pow(rnd(), .8) * 18; if (noise2(x * .22 + 40, z * .3) > .3) L[rnd() < .55 ? 0 : 1].push([x, z]); }
-    const cone = merge([[.2, .5, .26], [.42, .6, .2]].map(([y, h, r]) => { const c = new T.ConeGeometry(r, h, 7); c.translate(0, y + h / 2 - .08, 0); return [c, (x, Y) => .5 + Y * .55]; })), ball = merge([[0, .56, 0, .3], [.17, .42, .06, .22], [-.16, .44, -.05, .23]].map(([x, y, z, r]) => { const c = new T.IcosahedronGeometry(r, 1); c.translate(x, y, z); return [c, (a, Y) => .5 + Y * .62]; }));
-    L.forEach((l, k) => { const e = inst(k ? ball : cone, l.length, 0, false); l.forEach(([x, z], i) => { const m = mAt(x) + (rnd() - .5) * .8, s = (.7 + rnd() * .75) * (k ? .95 : 1.15); set(e, i, x, high(x, z) - .04, z, s, k ? season(m, 3) : 1, rnd() * TAU); season(m, k ? 2 : 1, q); if (!k) q.lerp(C('#24503f'), .72); q.multiplyScalar(.72 + rnd() * .22); q.lerp(SNOW, wx.cover * (k ? .6 : .34)); e.setColorAt(i, q); }); }); }
-  /* 草 */
-  { const g = merge([0, 1, 2, 3].map(i => { const c = new T.ConeGeometry(.1, .9, 3); c.translate(0, .42, 0); c.rotateZ(i ? .45 : 0); c.rotateY(i * 2.1); return [c, (x, y) => .6 + y * .5]; })), N = 1300, e = inst(g, N, 1, false); for (let i = 0; i < N; i++) { const x = (rnd() - .5) * 84, z = 3.4 - rnd() * 5.4, m = mAt(x), s = (.1 + rnd() * .16) * (.45 + season(m, 3) * .55); set(e, i, x, high(x, z) - .01, z, s, 1, rnd() * TAU); season(m, 1, q); q.multiplyScalar(.95 + rnd() * .35); q.lerp(SNOW, wx.cover * .5); e.setColorAt(i, q); } }
+    /* 四层林子，越近越高越清楚 */
+    const ever = [44, 100, 80], bark = [104, 84, 72], ground = S.g, cover = wx.cover;
+    [[.585, .035, 260, 21, .46, 15, 3.4, 0], [.645, .04, 330, 22, .28, 25, 6, 1], [.735, .045, 420, 23, .13, 44, 9, 2], [.87, .04, 520, 24, 0, 88, 27, 3]].forEach(([y, a, w, s, far, hT, gap, lv]) => { const P = ridge(H * y, H * a, w * u, s, 3), gr = mix(mul(ground, .92), WHITE, cover * .9), c = tone(gr, far * .9); 
+      const T = []; for (let x = -20; x < W + 20; x += gap * u * (.55 + rnd() * .9)) { const dn = noise(x / (90 * u) + s, s + 3); if (lv > 1 && dn < (lv === 3 ? .46 : .26)) continue; T.push([x, rnd(), rnd(), rnd(), dn]); }
+      fillR(P, c, tone(mul(gr, .78), far * .6), H * (y + .2));
+      T.sort((p, q) => p[1] - q[1]);
+      for (const [x, d, r, k, dn] of T) { const b = at(P, x) + d * (lv ? 9 + lv * 5 : 4) * u, h = hT * u * (.55 + r * .75) * (lv === 3 ? .75 + dn * .35 : 1); seed(1 + Math.round(x * 97 + s * 1000 + 4000));
+        if (k < .7) { const v = .84 + rnd() * .3, e = mix(ever, [66, 112, 74], rnd() * .55); spruce(g, x, b, h, tone(mix(mul(e, v * .8), WHITE, cover * .12), far), tone(mix(mul(e, v * 1.22), WHITE, cover * .2), far, 1.08), cover * (lv ? 1 : .8), lv > 1); }
+        else { const z = season(o.month + (rnd() - .5) * .7); broad(g, x, b, h * .92, tone(mix(bark, WHITE, cover * .15), far), tone(mul(z.t, .88 + rnd() * .24), far), z.l, [2, 3, 4, 5][lv], cover); } }
+      if (wx.fog > .1 && lv < 3) { g.fillStyle = css(haze, wx.fog * .3); g.fillRect(0, 0, W, H); } });
+    /* 近处的草 */
+    seed(77); const G = tone(mix(mul(ground, .7), WHITE, cover * .5)), G2 = tone(mix(mul(ground, 1.12), WHITE, cover * .7)); g.lineCap = 'round'; for (let i = 0; i < W / 3; i++) { const x = rnd() * W, y = H * (.86 + rnd() * .13), h = (3 + rnd() * 6) * u; g.strokeStyle = css(i % 2 ? G : G2); g.lineWidth = .9; g.beginPath(); for (const k of [-.5, 0, .55]) { g.moveTo(x, y); g.quadraticCurveTo(x + k * h * .3, y - h * .6, x + k * h, y - h * (1 - Math.abs(k) * .3)); } g.stroke(); }
 
-  /* 近处的树，高矮错开 */
-  const kinds = [0, 3, 5, 0, 3, 1], tr = Array.from({ length: n }, (_, i) => { const k = kinds[(i * 7 + 3) % 6]; return { i, k, x: X(i) + (rnd() - .5) * .12, z: (i % 2 ? .6 : -.9) + (rnd() - .5) * 1.1, h: rnd() < .42 ? 1.5 + rnd() * 1.1 : .55 + rnd() * .75, v: 0, r: rnd() * TAU }; });
-  const C5 = [0, 1, 3, 5].map(k => { const l = tr.filter(t => t.k === k), e = inst(crown(k), l.length, 1, true); l.forEach((t, i) => { season(o.month + (rnd() - .5) * .8, 2, q); if (k === 1) q.lerp(C('#2f6a55'), .62); q.offsetHSL((rnd() - .5) * .03, 0, (rnd() - .5) * .05); q.lerp(SNOW, wx.cover * (k === 1 ? .4 : .66)); e.setColorAt(i, q); }); return [e, l]; }), tk = inst(trunk(), n, 1, true); for (let i = 0; i < n; i++) tk.setColorAt(i, C('#8a6e54'));
-  tr.forEach(t => t.y = high(t.x, t.z) - .03);
-  const born = performance.now(), full = o.still || o.grown; let grow = true;
-  function trees(now, dt) { if (!grow) return; let mv = 0; for (const t of tr) { const on = full || now - born > 200 + t.i * 13, d = (on ? 1 : 0) - t.v; if (!on || d > .002) mv = 1; t.v = full ? 1 : t.v + d * Math.min(1, dt * 3.4); } for (const [e, l] of C5) { l.forEach((t, i) => set(e, i, t.x, t.y, t.z, Math.max(1e-4, t.h * t.v), season(o.month, 3) * (t.k === 5 ? 1.15 : 1), t.r)); e.instanceMatrix.needsUpdate = true; } tr.forEach((t, i) => set(tk, i, t.x, t.y, t.z, Math.max(1e-4, t.h * t.v), 1, t.r)); tk.instanceMatrix.needsUpdate = true; re.shadowMap.needsUpdate = true; grow = !!mv; }
+    /* 会动的：雪、雨，或者当季的花瓣、萤火、落叶 */
+    seed(5); const M = (o.month + 12) % 12; air = wx.snow ? 'w' : wx.rain ? 'r' : wx.fog > .5 ? '' : M > 2.8 && M < 3.9 ? 'p' : M > 5 && M < 8.4 && K[6] > .3 ? 'f' : M > 9 && M < 10.9 ? 'l' : '';
+    const N = Math.round(W / 1000 * ({ w: 130 + 380 * wx.snow, r: 120 + 420 * wx.rain, p: 26, f: 26, l: 24 }[air] || 0)); fall = Array.from({ length: N }, () => [rnd(), rnd(), rnd(), rnd() * TAU]);
+  }
 
-  /* 空中飘的：下雪时是雪；没有雨雪时，春天是花瓣，夏夜是萤光，秋天是叶子 */
-  const M = (o.month + 12) % 12, air = wx.snow ? 'w' : wet || wx.fog > .5 ? '' : M > 2.6 && M < 4.8 ? 'p' : M > 5 && M < 8.6 ? K[7] > .2 ? 'f' : '' : M > 8.8 && M < 11 ? 'l' : '';
-  if (air) { const N = air === 'w' ? Math.round(500 + 1500 * wx.snow) : 620, p = new Float32Array(N * 3), a = new Float32Array(N * 3), c = new Float32Array(N * 3); for (let i = 0; i < N; i++) { const x = (rnd() - .5) * 56, w = air === 'w', su = air === 'f'; p.set([x, rnd() * 6, 3.5 - rnd() * 9], i * 3); a.set([w ? 1.9 + rnd() * 1.7 : su ? 1.6 + rnd() : 2.4 + rnd() * 1.6, w ? .45 + rnd() * .4 : su ? .015 : .2 + rnd() * .16, rnd() * TAU], i * 3); q.set(w ? '#f6fbff' : su ? '#e9ff9a' : air === 'p' ? '#f7c3d3' : rnd() < .5 ? '#e08a35' : '#cf5f30'); if (!w && rnd() < .45) q.set('#000'); c.set([q.r, q.g, q.b], i * 3); }
-    const g = new T.BufferGeometry(); for (const [k, v, s] of [['position', p, 3], ['a', a, 3], ['c', c, 3]]) g.setAttribute(k, new T.BufferAttribute(v, s));
-    const m = new T.Points(g, new T.ShaderMaterial({ transparent: true, depthWrite: false, fog: false, uniforms: { uTime: U.uTime, px: o.px_ = { value: 1 } }, vertexShader: 'attribute vec3 a,c;varying vec4 v;uniform float uTime,px;void main(){vec3 p=position;float t=uTime;p.y=a.y<.05?.5+mod(p.y,2.)+.2*sin(t*.5+a.z):mod(p.y-t*a.y,6.);p.x+=sin(t*.6+a.z)*.35;p.z+=cos(t*.4+a.z)*.2;gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);gl_PointSize=a.x*px*1.35;v=vec4(c,(c.r+c.g+c.b<.01?0.:1.)*(a.y<.05?.5+.5*sin(t*1.7+a.z*3.):.85)*smoothstep(4.6,3.,p.y));}', fragmentShader: 'varying vec4 v;void main(){float d=length(gl_PointCoord-.5)*2.;gl_FragColor=vec4(v.rgb,v.a*(1.-smoothstep(.45,1.,d)));}' })); m.frustumCulled = false; sc.add(m); }
+  function sat(x, y, a, u) { f.save(); f.globalAlpha = a; f.translate(x, y); f.rotate(-.22); f.scale(u * 1.05, u * 1.05);
+    const v = f.createLinearGradient(0, -8, 0, 8); v.addColorStop(0, '#4f86c6'); v.addColorStop(1, '#1f4a86');
+    for (const s of [-1, 1]) { f.fillStyle = '#c9d3da'; f.fillRect(s > 0 ? 8 : -12, -.8, 4, 1.6); f.fillStyle = v; f.fillRect(s > 0 ? 12 : -40, -6.5, 28, 13); f.strokeStyle = '#d6e4f2'; f.lineWidth = .7; f.strokeRect(s > 0 ? 12 : -40, -6.5, 28, 13); f.lineWidth = .4; f.beginPath(); for (let i = 1; i < 4; i++) { const X = (s > 0 ? 12 : -40) + i * 7; f.moveTo(X, -6.5); f.lineTo(X, 6.5); } f.moveTo(s > 0 ? 12 : -40, 0); f.lineTo(s > 0 ? 40 : -12, 0); f.stroke(); }
+    f.fillStyle = '#e7b856'; f.fillRect(-8, -8, 16, 15); f.fillStyle = '#b98528'; f.fillRect(2, -8, 6, 15); f.fillStyle = '#f7dc98'; f.fillRect(-8, -8, 10, 2.4); f.fillStyle = '#e9eef2'; f.beginPath(); f.moveTo(-5, 7); f.lineTo(5, 7); f.lineTo(3, 11.5); f.lineTo(-3, 11.5); f.closePath(); f.fill(); f.strokeStyle = '#e9eef2'; f.lineWidth = .9; f.beginPath(); f.moveTo(-4, -8); f.lineTo(-6, -14); f.stroke(); f.beginPath(); f.arc(-6, -15, 1.3, 0, TAU); f.fill(); f.restore(); }
 
-  /* 雨丝，风越大越斜 */
-  if (wx.rain) { const N = Math.round(300 + 1300 * wx.rain), p = new Float32Array(N * 6), a = new Float32Array(N * 4); for (let i = 0; i < N; i++) { const v = [(rnd() - .5) * 60, rnd() * 7, 4 - rnd() * 12], s = 8 + rnd() * 5; p.set([...v, ...v], i * 6); a.set([0, s, 1, s], i * 4); }
-    const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(p, 3)); g.setAttribute('a', new T.BufferAttribute(a, 2));
-    const m = new T.LineSegments(g, new T.ShaderMaterial({ transparent: true, depthWrite: false, fog: false, uniforms: { uTime: U.uTime, sl: { value: clamp(wx.wind / 60, .04, .6) }, al: { value: .2 + .22 * wx.rain } }, vertexShader: 'attribute vec2 a;varying float v;uniform float uTime,sl;void main(){vec3 p=position;p.y=mod(p.y-uTime*a.y,7.)-.4;float e=a.x*a.y*.045;p.x+=(7.-p.y)*sl+e*-sl;p.y+=e;v=1.-a.x*.8;gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}', fragmentShader: 'varying float v;uniform float al;void main(){gl_FragColor=vec4(.8,.88,.96,al*v);}' })); m.frustumCulled = false; sc.add(m); }
+  function live(dt) { const u = H / 380; f.setTransform(px, 0, 0, px, 0, 0); f.clearRect(0, 0, W, H);
+    for (const [x, y, r, a, p] of stars) { f.fillStyle = css([235, 242, 255], a * (.72 + .28 * Math.sin(ts * .8 + p))); f.beginPath(); f.arc(x, y, r, 0, TAU); f.fill(); }
+    /* 卫星只在日期和“AI 助手”之间飞，两头淡出 */
+    const A = Math.min(400, W * .42), B = W - 170; if (B - A > 160) { const T = 34 + (B - A) / 24, t = ts / T % 1, x = mixn(A, B, t), y = H * (.215 - .06 * Math.sin(t * Math.PI)), a = clamp(Math.min(t, 1 - t) * 11, 0, 1), y1 = Math.min(H * .77, H - 98), w = 44 * u;
+      const lit = clamp(1 - .7 * wx.fog, 0, 1) * a, q = f.createLinearGradient(0, y, 0, y1); q.addColorStop(0, `rgba(150,255,225,${.24 * lit})`); q.addColorStop(1, `rgba(150,255,225,${.04 * lit})`); f.fillStyle = q; f.beginPath(); f.moveTo(x - 2, y + 10 * u); f.lineTo(x + 2, y + 10 * u); f.lineTo(x + w, y1); f.lineTo(x - w, y1); f.closePath(); f.fill();
+      f.strokeStyle = `rgba(190,255,236,${.34 * lit})`; f.lineWidth = .8; f.beginPath(); f.moveTo(x - 2, y + 10 * u); f.lineTo(x - w, y1); f.moveTo(x + 2, y + 10 * u); f.lineTo(x + w, y1); f.stroke(); f.lineWidth = 1.1; f.strokeStyle = `rgba(205,255,240,${.7 * lit})`; f.beginPath(); f.ellipse(x, y1, w, w * .13, 0, 0, TAU); f.stroke();
+      const k = ts * .35 % 1, yy = mixn(H * .56, y1, k), ww = w * (yy - y) / (y1 - y); f.strokeStyle = `rgba(205,255,240,${.55 * lit * Math.sin(k * Math.PI)})`; f.beginPath(); f.moveTo(x - ww, yy); f.lineTo(x + ww, yy); f.stroke(); sat(x, y, a, u); }
+    const wd = clamp(wx.wind / 40, .05, 1);
+    if (air === 'r') { f.strokeStyle = css(mix(K[3], [255, 255, 255], .55), .42); f.lineWidth = 1; f.beginPath(); for (const [a, b, c] of fall) { const l = (9 + c * 10) * u, y = (b + ts * (1.5 + c * .8)) % 1 * (H + 30) - 20, x = ((a + y / H * wd * .12) % 1) * (W + 40) - 20; f.moveTo(x, y); f.lineTo(x - l * wd * .5, y - l); } f.stroke(); }
+    else for (const [a, b, c, p] of fall) { if (air === 'f') { f.fillStyle = css([232, 255, 150], .25 + .65 * Math.max(0, Math.sin(ts * 1.4 + p))); f.beginPath(); f.arc(a * W + Math.sin(ts * .3 + p) * 18, H * (.62 + b * .26) + Math.cos(ts * .4 + p) * 8, 1.3 * u + .3, 0, TAU); f.fill(); continue; }
+      const w = air === 'w', y = (b + ts * (w ? .045 + c * .05 : .035 + c * .02)) % 1 * (H + 20) - 10, x = ((a + Math.sin(ts * .5 + p) * .008 + ts * wd * .02) % 1) * (W + 20) - 10; if (w) { f.fillStyle = `rgba(248,252,255,${.6 + .38 * c})`; f.beginPath(); f.arc(x, y, (.8 + c * 1.5) * u, 0, TAU); f.fill(); } else { f.save(); f.translate(x, y); f.rotate(p + ts * (.5 + c)); f.fillStyle = air === 'p' ? '#f6c5d3' : c < .5 ? '#e39a3c' : '#cf6233'; f.beginPath(); f.ellipse(0, 0, 3.4 * u, 1.7 * u * (.4 + .6 * Math.abs(Math.sin(ts + p))), 0, 0, TAU); f.fill(); f.restore(); } }
+    if (wx.thunder && !o.still) { const t = ts % 13; if (t < .7) { f.fillStyle = `rgba(214,226,255,${.32 * Math.sin(t / .7 * Math.PI)})`; f.fillRect(0, 0, W, H); } }
+  }
 
-  /* 卫星 */
-  const sat = satellite('#e2b14a'); sat.scale.setScalar(.95); sat.rotation.set(.5, Math.PI / 2 + .25, 0); sc.add(sat);
-  const bg = new T.BufferGeometry(); bg.setAttribute('position', new T.BufferAttribute(new Float32Array(9), 3)); bg.setAttribute('k', new T.Float32BufferAttribute([1, 0, 0], 1)); const beam = new T.Mesh(bg, new T.ShaderMaterial({ transparent: true, depthWrite: false, side: T.DoubleSide, blending: T.AdditiveBlending, uniforms: {}, vertexShader: 'attribute float k;varying float v;void main(){v=k;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: 'varying float v;void main(){gl_FragColor=vec4(vec3(.35,1.,.78)*(.13+.34*v),1.);}' })); beam.frustumCulled = false; sc.add(beam);
-  function fly(t) { const u = o.still ? .8 : (t / 46 + .56) % 1.12, x = (u - .06) * (WX + 12) - WX / 2 - 6; sat.position.set(x, 4.35 + Math.sin(u * Math.PI) * .35, -1); U.uSat.value[0].set(x, 0, 1, 0); const a = bg.attributes.position; a.setXYZ(0, x, sat.position.y - .2, -1); a.setXYZ(1, x, -.05, 2.6); a.setXYZ(2, x - .9, .15, -4.6); a.needsUpdate = true; }
-
-  let WX = LEN, W = 0, H = 0, px = Math.min(1.6, devicePixelRatio || 1), run = 0, last = 0, ts = 0, ft = 0, cnt = 0;
-  function size(b) { W = Math.round(b.width); H = Math.round(b.height); re.setPixelRatio(px); re.setSize(W, H, false); if (o.px_) o.px_.value = px; const a = W / H, vh = clamp((LEN + 2.4) / a, 6.6, 8.2), d = vh / 2 / Math.tan(cam.fov * Math.PI / 360); WX = Math.max(LEN, vh * a); cam.aspect = a; cam.updateProjectionMatrix(); cam.position.set(0, 3.6, d); cam.lookAt(0, vh * .5 - 1.35, 0); cam.updateMatrixWorld(); dome.material.uniforms.asp.value = a; sun.target.position.set(0, 0, 0); }
-  function frame(now) { if (!run) return; requestAnimationFrame(frame); if (document.hidden || now - last < 30) return; api.draw(now); }
-  const api = { hour: o.hour, trees: tr, n: 0, cv,
-    draw(now) { const b = cv.parentElement?.getBoundingClientRect(); if (!b?.width) { run = 0; return; } const raw = last ? (now - last) / 1000 : .03, dt = Math.min(.08, raw); last = now; if (b.bottom < 0) return; if (Math.round(b.width) !== W || Math.round(b.height) !== H) size(b); ft = ft ? ft * .95 + raw * .05 : raw; if (++cnt > 80) { cnt = 0; if (ft > .055 && px > .75) { px = Math.max(.75, px - .35); W = 0; } }
-      if (!o.still) ts += dt; U.uTime.value = ts; if (wx.thunder && !o.still) { const f = ts % 13; dome.material.uniforms.fl.value = f < .9 ? .5 * Math.sin(f / .9 * Math.PI) : 0; } fly(ts); trees(now, dt); if (!api.quiet) re.render(sc, cam); api.n++; },
-    mount(box) { box.prepend(cv); W = 0; if (!run) { run = 1; last = 0; requestAnimationFrame(frame); } }, stop() { run = 0; }, kill() { run = 0; re.dispose(); re.forceContextLoss(); cv.remove(); } };
-  cv.addEventListener('webglcontextlost', () => { run = 0; o.onLost?.(); });
+  /* 按实际像素出图：窗口大小或系统缩放变了就重画 */
+  function size(w, h) { W = w; H = h; px = clamp(devicePixelRatio || 1, 1, 3); for (const c of [cv, fx]) { c.width = Math.round(W * px); c.height = Math.round(H * px); } paint(); }
+  function frame(now) { if (!run) return; requestAnimationFrame(frame); if (document.hidden || now - last < 32) return; api.draw(now); }
+  const api = { hour: o.hour, n: 0, cv,
+    draw(now) { const b = el.parentElement; if (!b?.clientWidth) { run = 0; return; } const dt = last ? Math.min(.08, (now - last) / 1000) : .03; last = now; const w = b.clientWidth, h = b.clientHeight, rs = w !== W || h !== H || px !== clamp(devicePixelRatio || 1, 1, 3); if (rs) size(w, h); if (api.quiet && !rs || o.still && !rs && api.n) return; if (!o.still) ts += dt; live(dt); api.n++; },
+    mount(box) { if (el.parentElement !== box) box.replaceChildren(el); if (!run) { run = 1; last = 0; requestAnimationFrame(frame); } }, stop() { run = 0; }, kill() { run = 0; el.remove(); } };
   return api;
 }
