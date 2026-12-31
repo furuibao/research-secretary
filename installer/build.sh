@@ -5,6 +5,7 @@
 set -e
 cd "$(dirname "$0")/.."
 VER=$(sed -n "s/^const VER='\([0-9.]*\)'.*/\1/p" web/app.js)
+V4=$(echo "$VER.0.0.0" | cut -d. -f1-4)          # 版本号可以是 1.4、1.4.1 或 1.4.1.1
 PYV=${PYV:-3.13.17}
 ELV=45.8.3
 ELS=ecd177071a451c969516cc945187ea1c9dcd5c95804c852081e8d36a994c7600
@@ -38,6 +39,6 @@ node "$W/npm/pack.js" "$W/app/electron.exe" "$W/app/ResearchSecretary.exe" web/i
 rm "$W/app/electron.exe"
 mkdir "$W/app/resources/app"
 cp desktop/main.js desktop/preload.js "$W/app/resources/app/"
-sed "s/0\.0\.0/$VER.0/" desktop/package.json > "$W/app/resources/app/package.json"
-LC_ALL=C.UTF-8 makensis -V2 ${FAST:+-DFAST} -INPUTCHARSET UTF8 -DVER="$VER" -DSRC="$W/app" -DOUT="$PWD/dist/research-secretary-$VER-setup.exe" installer/setup.nsi
+sed "s/0\.0\.0/${V4%.*}/" desktop/package.json > "$W/app/resources/app/package.json"
+LC_ALL=C.UTF-8 makensis -V2 ${FAST:+-DFAST} -INPUTCHARSET UTF8 -DVER="$VER" -DVER4="$V4" -DSRC="$W/app" -DOUT="$PWD/dist/research-secretary-$VER-setup.exe" installer/setup.nsi
 ls -l dist

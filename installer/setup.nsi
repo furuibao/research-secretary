@@ -19,7 +19,7 @@ InstallDir "$LOCALAPPDATA\Programs\ResearchSecretary"
   SetCompressorDictSize 64
 !endif
 BrandingText "${NAME} ${VER}"
-VIProductVersion "${VER}.0.0"
+VIProductVersion "${VER4}"
 VIAddVersionKey /LANG=2052 ProductName "${NAME}"
 VIAddVersionKey /LANG=2052 FileDescription "${NAME}安装程序"
 VIAddVersionKey /LANG=2052 FileVersion "${VER}"

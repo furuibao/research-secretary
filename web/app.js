@@ -877,7 +877,7 @@ function helpPage(){const T=[],h=hlp?md(hlp.replace(/^#\s.*\n/,'')).replace(/<h4
  return head('help','使用说明','<button data-hpo>打开这个文件</button>')+`<div class="hpw"><nav class="hpt" aria-label="目录">${T.map((t,i)=>`<button data-jump="hp-${i+1}">${t}</button>`).join('')}</nav><article class="card md hpx">${h}</article></div>`}
 
 /* ---------- 外框：左边的目录、左下角的菜单、右边的 AI ---------- */
-const VER='1.4',PGS=[...NAV.map(n=>n[0]),'set','help'];
+const VER='1.4.1',PGS=[...NAV.map(n=>n[0]),'set','help'];
 /* 目录里每个模块下面的分页，和页面顶上的分页是同一套 */
 const SUBN={study:[['papers','论文与项目'],['tasks','计划'],['marks','日历与时间线'],['ch','论文正文'],['files','文件与代码']],thes:[['sum','总览'],['ch','章节'],['plan','计划'],['fig','图表和数字'],['doc','资料和记录']],meet:[['log','每次讨论'],['all','全部意见']],lit:[['lib','文献库'],['week','每周阅读'],['tag','标签与关键词'],['know','知识积累']],write:[['snip','写作素材'],['ob','Obsidian 笔记']],stat:[['num','总览'],['day','每日记录'],['week','每周复盘'],['rep','报告']]};
 const nvx=ls.get('nvx',{}),nvOn=k=>nvx[k]??k===page,subOf=k=>k==='thes'&&!(zCur()&&isTh(zCur()))?[]:k==='thes'&&noTh()?SUBN[k].filter(x=>x[0]!=='fig'):SUBN[k]||[];
@@ -886,7 +886,7 @@ const remTk=t=>{const p=by('papers',projOf(t));return`<li class="htd"><button cl
 const remLi=([t,s,p,q,ic,k,mi])=>`<li><button class="nd" data-go="${esc(p)}" data-loc="${esc(q)}">${ico(ic)}<span><b>${esc(t)}</b><small>${esc(s)}</small></span></button>${mi?`<span class="hac"><button class="lk" data-mk="${esc(mi)}">标记完成</button><button class="lk" data-edit="marks/${esc(mi)}">改日期</button></span>`:''}<button class="ib" data-mute="${esc(k)}" title="7 天内不再提醒" aria-label="7 天内不再提醒：${esc(t)}">${ico('x')}</button></li>`;
 let ndk='';const ndEl=document.createElement('div');ndEl.id='ndp';ndEl.hidden=true;ndEl.setAttribute('role','dialog');ndEl.setAttribute('aria-label','提醒');document.body.append(ndEl);
 function ndShow(k){ndk=k;const l=k?alerts().filter(x=>x[2].split(':')[0]===k):[],b=k&&document.querySelector(`[data-ndt="${k}"]`);if(!l.length||!b){ndk='';ndEl.hidden=true;return}$('tip').hidden=true;ndEl.innerHTML=`<b>${l.length} 条提醒</b><ul class="hal">${l.map(remLi).join('')}</ul>`;ndEl.hidden=false;const q=b.getBoundingClientRect(),w=ndEl.offsetWidth,h=ndEl.offsetHeight;ndEl.style.left=Math.max(8,Math.min(q.right+10,innerWidth-w-8))+'px';ndEl.style.top=Math.max(8,Math.min(innerWidth<=820?q.bottom+8:q.top-8,innerHeight-h-8))+'px'}
-document.addEventListener('pointerdown',e=>{if(ndk&&!e.target.closest('#ndp,.ndb'))ndShow('')});
+addEventListener('resize',()=>{$('tip').hidden=true;if(ndk)ndShow(ndk);if(!$('qr').hidden)qrPut()});document.addEventListener('pointerdown',e=>{if(ndk&&!e.target.closest('#ndp,.ndb'))ndShow('')});
 /* 日志里打了勾的事，如果就是某个节点，节点跟着完成。只认打勾的行；撤销过或自己改回来的，不再动它 */
 const dvl=t=>/导师|老师/.test(t)&&/交|发|送|寄/.test(t)&&!/准备|打算|还没|约/.test(t);
 let mka=false;async function mkAuto(){if(mka||!db||!got.marks||!got.diary||!got.papers)return;const T=today(),c=S.marks.filter(m=>!m.done&&!m.auto&&gap(m.date)<=0&&gap(m.date)>=-30);if(!c.length)return;
