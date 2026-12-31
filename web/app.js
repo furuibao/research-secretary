@@ -524,24 +524,18 @@ function plPick(b,k,pid){const l=projL().map(p=>[p.id,pName(p)]).concat([['','�
 const plPickDay=(b,day)=>{const l=projL().map(p=>[p.id,pName(p)]).concat([['','未归类']]).flatMap(([i,n])=>[...inPl('d'),...inPl('w'),...inPl('l')].filter(t=>tDay(t)!==day&&(by('papers',projOf(t))?projOf(t):'')===i).map(t=>({v:t.id,t:cut(t.text.split('\n')[0],40),g:n,r:tDay(t)?`<small>${sd(tDay(t))}</small>`:''})));if(!l.length)return toast('没有可选任务，请直接新增');smOpen(b,l,v=>{smShut();setDay(v,day)})};
 const setMk=async(id,m)=>{const t=by('tasks',id),o={mark:t.mark||'',proj:t.proj||''};if(await save(()=>doc('tasks',id).update({mark:m,proj:projOf(t)})))toast(`已归入“${cut(by('marks',m).text,16)}”`,()=>doc('tasks',id).update(o))};
 const pickB=(k,t,p='')=>`<button class="lk" data-pick="${k}:${esc(p)}" aria-haspopup="listbox">${t}</button>`;
-/* 头部：按本机日期、时间和当地天气画的图（画面在 belt.js）。节气按太阳黄经算 */
+/* 首页标题栏：日期、节气和天气。节气按太阳黄经算 */
 const JQ=['春分','清明','谷雨','立夏','小满','芒种','夏至','小暑','大暑','立秋','处暑','白露','秋分','寒露','霜降','立冬','小雪','大雪','冬至','小寒','大寒','立春','雨水','惊蛰'];
 const jqI=d=>{const n=(Date.parse(d+'T15:59:00Z')-Date.UTC(2000,0,1,12))/864e5,g=(357.529+.98560028*n)*Math.PI/180;return Math.floor((((280.459+.98564736*n+1.915*Math.sin(g)+.02*Math.sin(2*g))%360)+360)%360/15)};
 const jieqi=d=>{const i=jqI(d);let k=1;while(jqI(addDay(d,-k))===i)k++;return k===1?`今天${JQ[i]}`:`${JQ[i]}第 ${k} 天`};
-let bel=null,belS='',belBad=0;
 /* 天气：选了位置才查，每 20 分钟一次。位置只存在这台电脑的窗口里，精确到 0.1 度；超过 3 小时没更新就不再显示 */
 const WXN={0:'晴',1:'晴间多云',2:'多云',3:'阴',45:'雾',48:'雾凇',51:'小毛毛雨',53:'毛毛雨',55:'大毛毛雨',56:'冻毛毛雨',57:'冻毛毛雨',61:'小雨',63:'中雨',65:'大雨',66:'冻雨',67:'冻雨',71:'小雪',73:'中雪',75:'大雪',77:'米雪',80:'阵雨',81:'阵雨',82:'强阵雨',85:'阵雪',86:'强阵雪',95:'雷雨',96:'雷雨冰雹',97:'强雷雨',99:'雷雨冰雹'};
 let wxL=ls.get('wxl',null),wxD=ls.get('wxd',null),wxT=0,wxE='',wxGeo=0;
 const wxOn=()=>wxL&&wxD&&Date.now()-wxD.at<108e5?wxD:null;
 /* 日出日落：有天气就用当地的，没有就按日期和纬度算 */
 const wxSun=()=>{const w=wxOn();if(w&&w.rise!=null&&w.set>w.rise)return[w.rise,w.set];const n=(D(today())-new Date(new Date().getFullYear(),0,1))/864e5+1,R=Math.PI/180,c=-Math.tan((wxL?.lat??40)*R)*Math.tan(23.44*R*Math.sin((284+n)/365*2*Math.PI)),H=Math.acos(Math.max(-.99,Math.min(.99,c)))/R/15;return[12-H,12+H]};
-/* 本机钟点换成画面的钟点，日出对到 6.9，日落对到 17.6 */
-const wxHour=h=>{const[a,b]=wxSun(),P=[[0,0],[a,6.9],[(a+b)/2,12],[b,17.6],[24,24]],i=Math.max(1,P.findIndex(x=>x[0]>=h)),[p,q]=[P[i-1],P[i]];return p[1]+(q[1]-p[1])*(h-p[0])/(q[0]-p[0])};
-const wxMonth=()=>{const T=today(),m=+T.slice(5,7)-1+(+T.slice(8)-1)/30.5,a=wxL?.lat;return a==null||Math.abs(a)>=23.5?a<0?(m+6)%12:m:6.5};
-function wxSky(){const w=wxOn();if(!w)return{};const c=w.code,rain={51:.12,53:.2,55:.3,56:.2,57:.3,61:.35,63:.6,65:1,66:.4,67:.8,80:.4,81:.65,82:1,95:.8,96:.9,97:1,99:1}[c]||0,snow={71:.3,73:.6,75:1,77:.25,85:.45,86:1}[c]||0,q=x=>Math.round(x*5)/5;
- return{rain,snow,fog:c===45||c===48?1:0,thunder:c>=95?1:0,cloud:Math.max(q((w.cloud??[0,20,50,100][c]??100)/100),rain||snow?.8:0),wind:Math.round((w.wind||0)/8)*8,cover:q(Math.min(1,Math.max((w.snow||0)/.05,snow*.6)))}}
-const wxBtn=()=>{const w=wxOn(),h=new Date().getHours()+new Date().getMinutes()/60,[a,b]=wxSun(),c=w?.code,ic=!w?'cloud':c<2?h>=a&&h<b?'sun':'moon':c<4?'cloud':c<50?'fog':c<70||c>=80&&c<83||c>90?'rain':'snow',t=w?`${WXN[c]||'天气'}${w.t==null?'':` ${Math.round(w.t)}°C`}`:!wxL?'显示天气':wxE||'正在获取天气';return`<button id="wxb" aria-haspopup="listbox" aria-expanded="false" title="${w?`${esc(wxL.name||'本机位置')}，${new Date(w.at).toTimeString().slice(0,5)} 更新，数据来自 Open-Meteo`:'设置天气位置'}">${ico(ic)}${esc(t)}</button>`};
-function wxShow(){const e=$('wxb'),t=document.createElement('div');t.innerHTML=wxBtn();if(e&&sm?.el!==e&&(e.title!==t.firstChild.title||e.innerHTML!==t.firstChild.innerHTML))e.replaceWith(t.firstChild);if(page==='home')beltOn()}
+const wxBtn=()=>{const w=wxOn(),h=new Date().getHours()+new Date().getMinutes()/60,[a,b]=wxSun(),c=w?.code,ic=!w?'cloud':c<2?h>=a&&h<b?'sun':'moon':c<4?'cloud':c<50?'fog':c<70||c>=80&&c<83||c>90?'rain':'snow',t=w?`${WXN[c]||'天气'}${w.t==null?'':` ${Math.round(w.t)}°C`}`:!wxL?'显示天气':wxE||'正在获取天气',tx=w&&w.t!=null?`<span><b>${Math.round(w.t)}°C</b><small>${WXN[c]||'天气'}</small></span>`:`<span>${esc(t)}</span>`;return`<button id="wxb" aria-haspopup="listbox" aria-expanded="false" title="${w?`${esc(wxL.name||'本机位置')}，${new Date(w.at).toTimeString().slice(0,5)} 更新，数据来自 Open-Meteo`:'设置天气位置'}">${ico(ic)}${tx}</button>`};
+function wxShow(){const e=$('wxb'),t=document.createElement('div');t.innerHTML=wxBtn();if(e&&sm?.el!==e&&(e.title!==t.firstChild.title||e.innerHTML!==t.firstChild.innerHTML))e.replaceWith(t.firstChild)}
 async function wxLoad(now){if(!wxL||!now&&(document.hidden||Date.now()-Math.max(wxT,wxD?.at||0)<12e5&&(wxOn()||Date.now()-wxT<3e5)))return;wxT=Date.now();const l=wxL;
  try{const d=await use('desktop').weather({lat:l.lat,lon:l.lon});if(wxL!==l)return;wxD={...d,at:Date.now()};wxE='';ls.set('wxd',wxD)}catch(e){if(wxL!==l)return;wxE='天气获取失败';if(now)toast(e.message)}wxShow()}
 function wxSet(l){wxL=l;wxD=null;wxE='';wxT=0;ls.set('wxl',l);ls.set('wxd',null);wxShow();if(l)wxLoad(1)}
@@ -551,8 +545,6 @@ function wxCity(){form=null;open=null;$('dh').textContent='选择城市';$('db')
 document.addEventListener('submit',async e=>{if(e.target.id!=='wxf')return;e.preventDefault();const v=$('wxq').value.trim(),r=$('wxr');if(!v)return;r.innerHTML='<p class="soft">正在搜索</p>';let h;try{const{list}=await use('desktop').weather({name:v});h=list.map(x=>`<button data-wxc="${esc(JSON.stringify([x.lat,x.lon,x.name]))}"><b>${esc(x.name)}</b><span>${esc(x.at)}</span></button>`).join('')||'<p class="soft">未找到城市，可改用拼音或英文名称</p>'}catch(x){h=`<p class="soft">${esc(x.message)}</p>`}if(r.isConnected&&$('wxq').value.trim()===v)r.innerHTML=h});
 document.addEventListener('click',e=>{const c=e.target.closest?.('[data-wxc]');if(c){const[lat,lon,name]=JSON.parse(c.dataset.wxc);$('dlg').close();return wxSet({lat,lon,name})}const b=e.target.closest?.('#wxb');if(!b)return;if(sm?.el===b)return smShut(true);smOpen(b,[{v:'here',t:'本机位置',on:!!wxL?.auto},{v:'city',t:wxL&&!wxL.auto?`城市：${wxL.name}`:'选择城市',on:!!wxL&&!wxL.auto},...(wxL?[{v:'re',t:'刷新天气'},{v:'off',t:'关闭天气'}]:[])],v=>{smShut();v==='here'?wxHere(1):v==='city'?wxCity():v==='re'?wxLoad(1):wxSet(null)})});
 setInterval(()=>{wxLoad();if(page==='home'&&!document.hidden)wxShow()},60000);document.addEventListener('visibilitychange',()=>wxLoad());
-async function beltOn(){const box=$('belt');if(!box||belBad)return;const h=new Date().getHours()+(new Date().getMinutes()>=30?.5:0),wx=wxSky(),mo=wxMonth(),s=h+JSON.stringify([wx,wxSun().map(x=>x.toFixed(1)),mo]);if(bel&&belS===s){bel.mount(box);return}
- try{const{belt}=await import('./belt.js');if(!$('belt')||belBad||bel&&belS===s)return;bel?.kill();belS=s;bel=belt({hour:wxHour(h),month:mo,wx,label:`${sd(today())}${wxOn()?'，'+(WXN[wxD.code]||''):''}`,still:still.matches,grown:!!bel,onLost:()=>{bel=null}});bel.mount($('belt'))}catch(e){console.warn(e);belBad=1}}
 /* 论文/项目卡片 */
 let hpj=ls.get('hpj',''),hw=0;
 const hCur=()=>by('papers',hpj)||curP()||projL().find(p=>!p.vir);
@@ -877,7 +869,7 @@ function helpPage(){const T=[],h=hlp?md(hlp.replace(/^#\s.*\n/,'')).replace(/<h4
  return head('help','使用说明','<button data-hpo>打开这个文件</button>')+`<div class="hpw"><nav class="hpt" aria-label="目录">${T.map((t,i)=>`<button data-jump="hp-${i+1}">${t}</button>`).join('')}</nav><article class="card md hpx">${h}</article></div>`}
 
 /* ---------- 外框：左边的目录、左下角的菜单、右边的 AI ---------- */
-const VER='1.4.2',PGS=[...NAV.map(n=>n[0]),'set','help'];
+const VER='1.4.3',PGS=[...NAV.map(n=>n[0]),'set','help'];
 /* 目录里每个模块下面的分页，和页面顶上的分页是同一套 */
 const SUBN={study:[['papers','论文与项目'],['tasks','计划'],['marks','日历与时间线'],['ch','论文正文'],['files','文件与代码']],thes:[['sum','总览'],['ch','章节'],['plan','计划'],['fig','图表和数字'],['doc','资料和记录']],meet:[['log','每次讨论'],['all','全部意见']],lit:[['lib','文献库'],['week','每周阅读'],['tag','标签与关键词'],['know','知识积累']],write:[['snip','写作素材'],['ob','Obsidian 笔记']],stat:[['num','总览'],['day','每日记录'],['week','每周复盘'],['rep','报告']]};
 const nvx=ls.get('nvx',{}),nvOn=k=>nvx[k]??k===page,subOf=k=>k==='thes'&&!(zCur()&&isTh(zCur()))?[]:k==='thes'&&noTh()?SUBN[k].filter(x=>x[0]!=='fig'):SUBN[k]||[];
@@ -933,7 +925,7 @@ const R={
   const b=last(),T=today(),al=alerts(),w=wordsNow(),wk=Array.from({length:7},(_,i)=>addDay(wkStart(T),i)),A=activeDays(),nx=col('marks').filter(m=>!m.done&&m.date>=T).sort((a,b)=>a.date.localeCompare(b.date)),ts=S.tasks.filter(t=>!t.done),dw=S.tasks.filter(t=>t.done&&t.doneOn>=wk[0]),mo=memoOpen(),rd=LB.items.filter(o=>litSt(o)==='reading'||litSt(o)==='todo'),lr=[...LB.items].sort((a,b)=>b.read-a.read)[0],on=openN(),p2=col('papers').filter(p=>p.stage>0&&p.stage<6&&!isZ(p));
   /* 一行一个看板：图标、名字、一个数、新增。最近的一条只在鼠标停上去时提示 */
   const bd=(k,go,t,n,u,s,nw,ad)=>`<div class="bd m-${k}"><button class="cover" data-go="${go}" aria-label="打开${t}，${n} ${u}" title="${s.replace(/"/g,'&quot;')}"></button>${tile(k)}<h3>${t}</h3><span class="bdn ${n?'':'z'}"><b>${n}</b><i>${u}</i></span><button class="bda" ${nw.startsWith('+')?`data-bdn="${nw.slice(1)}"`:`data-new="${nw}"`} aria-label="${t}：${ad}" title="${ad}">${ico('plus')}</button></div>`,zp=zCur(),zn=zp&&marksOf(zp.id).find(m=>!m.done),wrv=by('review',wkStart(T)),rvd=['good','stuck','next'].some(k=>wrv?.[k]?.trim());
-  return `<header class="env"><div class="envt"><h1>${sd(T)}</h1><p>星期${'日一二三四五六'[new Date().getDay()]}，${jieqi(T)}</p>${wxBtn()}</div></header>${setup()}${hCard()}${hPlan()}
+  return `<div class="hd hmd"><h1>${sd(T)}</h1><p><span>星期${'日一二三四五六'[new Date().getDay()]}</span><span>${jieqi(T)}</span></p>${wxBtn()}</div>${setup()}${hCard()}${hPlan()}
 ${hWeek()}
 <div class="card hbd"><div class="h"><h2>所有看板</h2></div><div class="bds"><section><h3>推进研究</h3>${bd('study','study','研究管理',p2.length,'篇',p2[0]?'进行中：'+esc(pName(p2[0])):'暂无进行中的项目','tasks','新增任务')}${bd('thes','thes','专项工作',zp?pPct(zp):0,'%',zp?`${esc(pName(zp))}${zn?'，下一个节点：'+esc(zn.text):''}`:'学位论文等专项任务','+thes','新增专项')}${bd('meet','meet','讨论记录',on.length,'条',on.length?on.length+' 条意见待处理':S.meets.length?esc(meetT(meetL()[0])):'记录组会和讨论内容','meets','新增讨论')}</section><section><h3>积累资料</h3>${bd('lit','lit','文献管理',LB.on?LB.items.length:'–','篇',LB.err?'未连接 Zotero':rd.length?`${rd.length} 篇待读或在读`:lr?.read?'最近读：'+esc(lr.title):'暂无阅读记录','+lit','添加文献')}${bd('learn','learn','日常学习',S.learn.length,'条',S.learn.length?esc(recent('learn')[0].text.slice(0,60)):'记录概念、方法和疑问','learn','新增学习记录')}${bd('write','write','写作笔记',S.snips.length,'条',S.snips.length?esc(recent('snips')[0].text.slice(0,60)):'收集句式、观点和数据','snips','新增素材')}${bd('res','res','资源收藏',S.res.length,'个',S.res.length?esc(recent('res')[0].title):'收集数据集、工具和网站','res','新增资源')}</section><section><h3>记录复盘</h3>${bd('memo','memo','备忘录',mo.length,'条',mo.length?mo.length+' 条待整理，最近：'+esc(mo[0].text.slice(0,60)):'快速记录想法','memos','新增记录')}${bd('diary','diary','日志记录',S.diary.filter(x=>x.text?.trim()).length,'篇',di(T)?'今日日志已写':S.log.some(l=>l.kind==='me'&&l.date===T)?'今日已记录 '+S.log.filter(l=>l.kind==='me'&&l.date===T).length+' 条':'今日日志未写','+diary',di(T)?'继续编辑':'写日志')}${bd('stat','stat','统计与复盘',A.size,'天',A.size+' 天有进展，'+(rvd?'本周复盘进行中':'本周复盘未写'),'+stat','写复盘')}</section></div></div>`},
 
@@ -1846,16 +1838,15 @@ document.addEventListener('submit',e=>{if(e.target.id==='adf'){e.preventDefault(
 document.addEventListener('change',e=>{const k=e.target.dataset?.asrc;if(k)dtAi({op:'src',k,v:e.target.checked}).catch(x=>toast(x.message));if(e.target.id==='adm'&&ad){ad.own=e.target.value==='+';ad.model=ad.own?'':e.target.value;adDraw();if(ad.own)$('ado')?.focus()}});
 
 /* ---------- 画出来 ---------- */
-/* 首页图垫在内容后面，往下滚时慢慢淡掉；窗口按钮在单独的一层，颜色只跟主题走 */
-let deskB='';const dkQ=matchMedia('(prefers-color-scheme:dark)');function topBar(){const h=page==='home',y=$('main').scrollTop,b=$('belt'),H=b.offsetHeight||300,t=h?Math.min(1,y/(H*.72)):0,sc=h&&y>H*.42;$('top').classList.toggle('sc',sc);document.body.classList.toggle('scd',sc);if(h){b.style.opacity=1-t;b.style.transform=`translateY(${-Math.min(y,H)*.4}px)`;if(bel)bel.quiet=t>=1}
- const th=document.documentElement.dataset.theme,k=th==='dark'||!th&&dkQ.matches?'w':'d';if(k!==deskB){deskB=k;window.Desk?.bar?.(k==='w')}}
+/* 窗口按钮在单独的一层，颜色只跟主题走 */
+let deskB='';const dkQ=matchMedia('(prefers-color-scheme:dark)');function topBar(){const th=document.documentElement.dataset.theme,k=th==='dark'||!th&&dkQ.matches?'w':'d';if(k!==deskB){deskB=k;window.Desk?.bar?.(k==='w')}}
 new ResizeObserver(()=>{const m=$('main'),c=getComputedStyle(m);m.style.setProperty('--mw',m.clientWidth-parseFloat(c.paddingLeft)-parseFloat(c.paddingRight)+'px');topBar()}).observe($('main'));dkQ.addEventListener('change',()=>topBar());
 function draw(){
  if(!$('main'))return;const al=alerts();eyPut();window.Desk?.name(cfg.name);if(cfg.name){document.title=cfg.name;$('brand').querySelector('span').textContent=cfg.name}
  if(!PGS.includes(page))page='home';drawNav(al);PGS.forEach(k=>$('p-'+k).hidden=k!==page);drawBar();
  const p=$('p-'+page),v=$('v-'+page)||p,fo=document.activeElement,typing=!!sm||v.contains(fo)&&/INPUT|TEXTAREA|SELECT/.test(fo.tagName);
  if(!typing&&!(page==='set'&&draft)){const keep={},od=[...v.querySelectorAll('details[open][id]')].map(x=>x.id),sc=['ll','lp','nl','np','znl','znp'].map(i=>[i,$(i)?.scrollTop||0]);v.querySelectorAll('#mt,#lgt,#gnt,.qa').forEach(e=>{if(e.value)keep[e.id]=e.value});v.innerHTML=R[page]();od.forEach(i=>$(i)&&($(i).open=true));sc.forEach(([i,x])=>$(i)&&($(i).scrollTop=x));v.querySelectorAll('.heat').forEach(x=>{x=x.parentElement;x.scrollLeft=x.scrollWidth});for(const[k,x]of Object.entries(keep))if($(k))$(k).value=x}
- if(page==='memo'||page==='learn')memoFit();document.body.dataset.page=page;plpDraw();wlDraw();if(page==='home')beltOn();else bel?.stop();topBar();
+ if(page==='memo'||page==='learn')memoFit();document.body.dataset.page=page;plpDraw();wlDraw();topBar();
  p.className=page==='write'&&tab.write==='ob'&&granted||page==='thes'&&tab.thes==='doc'&&zd.v==='note'&&TH.d&&isTh(zCur()||{})?'wide':'';$('tip').hidden=true;
  if(page==='diary'){readOb();readTpl()}if(page==='stat'||page==='home')readObW();if(aiOn)aiDraw();if(page==='thes')loadTh();if(page==='help'&&!hlp)loadHelp();if(page==='lit'&&tab.lit==='tag')skyOn();
  if(open)dlg();light();gdDraw()}
