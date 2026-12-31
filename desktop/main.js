@@ -1,7 +1,7 @@
 /* 桌面窗口：启动自带的本地服务，在自己的窗口里打开，关掉窗口就存好退出，不留后台程序 */
 const {app,BrowserWindow,Menu,dialog,ipcMain,nativeTheme,screen,session,shell}=require('electron');
 const {spawn}=require('child_process'),fs=require('fs'),os=require('os'),path=require('path');
-const WIN=process.platform==='win32',ID='furuibao.ResearchSecretary',NAME='科研管理系统',BG={light:'#f1f1f1',dark:'#1a1a1a'};
+const WIN=process.platform==='win32',ID='furuibao.ResearchSecretary',NAME='科研管理系统',BG={light:'#f4f4f4',dark:'#1b1b1b'};
 const core=[path.join(process.resourcesPath,'core'),path.join(__dirname,'..')].find(d=>fs.existsSync(path.join(d,'server.py')));
 const home=process.env.RS_WINDOW||path.join(process.env.LOCALAPPDATA||path.join(os.homedir(),'.local','share'),'ResearchSecretary','window');
 const bye=process.argv.includes('--quit');
