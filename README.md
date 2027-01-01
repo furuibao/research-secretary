@@ -2,7 +2,7 @@
 
 A local app that keeps a graduate student's or researcher's work in one place: papers and projects, the dissertation, tasks, milestones, literature, notes, daily logs and weekly reviews. It reads the files you already have and turns them into progress. The interface is in Chinese.
 
-Current version: 1.5.1 (2027-01-01). See [更新说明.md](更新说明.md) for changes.
+Current version: 1.5.2 (2027-01-01). See [更新说明.md](更新说明.md) for changes.
 
 ## Modules
 

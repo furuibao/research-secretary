@@ -24,7 +24,7 @@ rm -rf include libs Lib/test Lib/idlelib Lib/tkinter Lib/turtledemo Lib/turtle.p
 rm -f DLLs/tcl*.dll DLLs/tk*.dll DLLs/_tkinter.pyd DLLs/_test*.pyd DLLs/_ctypes_test.pyd DLLs/xxlimited*.pyd
 find . -name __pycache__ -type d -prune -exec rm -rf {} +
 cd - >/dev/null
-cp -R server.py ai.py files.py folders.py library.py thesis.py sync.py repo.py taskicon.py seed.json web 使用说明.md 部署说明.md THIRD_PARTY.md "$C/"
+cp -R server.py ai.py files.py folders.py library.py thesis.py track.py sync.py repo.py taskicon.py seed.json web 使用说明.md 部署说明.md THIRD_PARTY.md "$C/"
 echo "$VER" > "$C/installed"
 E="$CACHE/electron-v$ELV-win32-x64.zip"
 [ -f "$E" ] || { curl -fsSL -o "$E.part" "https://github.com/electron/electron/releases/download/v$ELV/electron-v$ELV-win32-x64.zip"; mv "$E.part" "$E"; }

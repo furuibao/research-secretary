@@ -13,7 +13,7 @@ import base64, datetime, hashlib, html, json, mimetypes, os, queue, re, secrets,
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import ai, files, folders, library, repo, sync, taskicon, thesis
+import ai, files, folders, library, repo, sync, taskicon, thesis, track
 
 # ---------- 可以改的设置 ----------
 PORT = 8790                 # 被别的程序占用时会自动往后找
@@ -1143,6 +1143,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, {"text": library.read_note(library.vault_dir(cfg), q.get("path"))})
         elif path == "/api/thesis":
             self.send(200, THES.index(thesis.folder(cfg)))
+        elif path == "/api/tracklog":
+            self.send(200, track.read(DATA / "修改记录", q.get("id"), int(q.get("skip") or 0)))
         elif path == "/api/tnote":
             self.send(200, {"text": THES.note(thesis.folder(cfg), q.get("path"))})
         elif path == "/api/tpic":
@@ -1312,12 +1314,23 @@ class Handler(BaseHTTPRequestHandler):
                 if u:
                     FIGU[k] = u
                 self.send(200, {"u": k, "n": len(u)})
-        elif path == "/api/poutline":                 # 一篇论文的研究内容，写到它自己的本地文件夹
-            u = thesis.page(inside(cfg["root"], b.get("dir")) / "研究大纲.md", b.get("text"), DATA / "文件备份")
-            k = secrets.token_hex(8) if u and b.get("keep") else ""
-            if k:
-                FIGU[k] = u
-            self.send(200, {"u": k})
+        elif path == "/api/track":                    # 论文内容变了：记一条，并更新它的大纲和 README
+            d = DATA / "修改记录"
+            if b.get("undo"):
+                track.undo(FIGU.pop(b["undo"], None) or fail("无法撤销"))
+                self.send(200, {})
+            else:
+                try:
+                    f, why = inside(cfg["root"], b["dir"]) if b.get("dir") else None, None
+                except Problem as e:
+                    f, why = None, str(e)
+                r, u = track.save(d, b, f, DATA / "文件备份")
+                if why:
+                    r["bad"].append(why)
+                r["u"] = secrets.token_hex(8) if u and b.get("keep") else ""
+                if r["u"]:
+                    FIGU[r["u"]] = u
+                self.send(200, r)
         elif path == "/api/tlit":                     # 文献笔记的阅读状态、章节、核心
             self.send(200, THES.lit(thesis.folder(cfg), b.get("k"), b.get("l"), DATA / "文献修改记录.jsonl"))
         elif path == "/api/ttoc":                     # 章节目录整份写到论文库
@@ -1421,7 +1434,7 @@ def shortcut(folder, remove=False):
     print("好了")
 
 
-CODE = [APP / "ai.py", APP / "files.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "server.py"]
+CODE = [APP / "ai.py", APP / "files.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "track.py", APP / "server.py"]
 
 
 def stamp():
