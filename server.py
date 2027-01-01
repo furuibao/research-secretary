@@ -1390,7 +1390,7 @@ class Handler(BaseHTTPRequestHandler):
             start(f)
             self.send(200, {})
         elif path == "/api/newnote":
-            self.send(200, {"path": library.new_note(VAULT, library.vault_dir(cfg), b.get("kind"), str(b.get("name") or ""), str(b.get("text") or ""))})
+            self.send(200, {"path": library.new_note(VAULT, library.vault_dir(cfg), b.get("kind"), str(b.get("name") or ""), str(b.get("text") or ""), str(b.get("proj") or ""), b.get("papers") or [])})
         elif path == "/api/data":
             start(DATA)
             self.send(200, {})

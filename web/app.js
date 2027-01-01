@@ -83,6 +83,8 @@ async function readComments(){
 /* 研究日志：只在自己写或点“让 AI 写”时才有，不自动写 */
 const di=d=>{const x=by('diary',d);return x?.text?.trim()?x:null};
 const obDay=(d,t)=>/^\s*---\n/.test(t)?t.trim()+'\n':`---\ndate: ${d}\ntags:\n  - daily\n  - research\n---\n${t}\n`;
+/* 存到日志所属论文的文件夹 */
+const newDay=(d,t)=>dt.newNote('daily',d,t,{proj:dParse(t).fm.find(f=>f[0]==='project')?.[1]||'',papers:S.papers.map(p=>({name:pName(p),dirs:dirsOf(p),thesis:isTh(p)}))});
 async function writeDiary(d){
  diarying=d;draw();try{const df=ls.get('msDiff',null),ch=df&&iso(new Date(df.at))===d?df.add.join('\n').slice(0,5000):'',v=days()[d]||{},own=di(d)?.edited?di(d).text.slice(0,8000):'',tp=dMerge(dParse(tplText()),null,d);tp.secs=dParse(tplText()).secs;
   const r=await sample(`你是${ME()}的科研助理，替他写 ${d} 的研究日志。只依据下面的记录，不编造；记录里看不出的思考和结论不要写。简体中文，平实具体。直接输出 Markdown，不加开场白，严格按这个模板的小节和项来写，名称一个字不改：
@@ -95,7 +97,7 @@ ${own?'【他自己已经写的日志，内容和说法都要保留，只补充�
 【当天完成的待办】\n${S.tasks.filter(t=>t.doneOn===d).map(t=>t.text).join('\n')||'没有标记'}
 【未完成待办，前几条】\n${col('tasks').filter(t=>!t.done).slice(0,8).map(t=>t.text).join('\n')}`,{use:'write'});
   r.text=dBuild(dMerge(dParse(tplText()),dParse(r.text.replace(/^\s*```(?:markdown|md)?\n([\s\S]*?)\n```\s*$/,'$1')),d))||r.text;
-  await doc('diary',d).set({text:r.text,at:Date.now(),...(by('diary',d)?.skip&&{skip:by('diary',d).skip}),...(own&&{edited:true})});if(cfg.ob&&VT.on)await dt.newNote('daily',d,obDay(d,r.text)).then(loadLinks).catch(()=>{})}finally{diarying=0;draw()}}
+  await doc('diary',d).set({text:r.text,at:Date.now(),...(by('diary',d)?.skip&&{skip:by('diary',d).skip}),...(own&&{edited:true})});if(cfg.ob&&VT.on)await newDay(d,obDay(d,r.text)).then(loadLinks).catch(()=>{})}finally{diarying=0;draw()}}
 function autoBrief(){
  if(scanned&&!scanning&&cfg.auto&&sample&&got.briefs&&last()?.id!==today())setTimeout(()=>brief(false),1500);
 }
@@ -908,7 +910,7 @@ function helpPage(){const T=[],h=hlp?md(hlp.replace(/^#\s.*\n/,'')).replace(/<h4
  return head('help','使用说明','<button data-hpo>打开这个文件</button>')+`<div class="hpw"><nav class="hpt" aria-label="目录">${T.map((t,i)=>`<button data-jump="hp-${i+1}">${t}</button>`).join('')}</nav><article class="card md hpx">${h}</article></div>`}
 
 /* ---------- 外框：左边的目录、左下角的菜单、右边的 AI ---------- */
-const VER='1.7.2',PGS=[...NAV.map(n=>n[0]),'set','help'];
+const VER='1.7.3',PGS=[...NAV.map(n=>n[0]),'set','help'];
 /* 目录里每个模块下面的分页，和页面顶上的分页是同一套 */
 const SUBN={study:[['papers','论文与项目'],['tasks','计划'],['marks','日历与时间线'],['ch','论文正文'],['files','文件与代码']],thes:[['sum','总览'],['frame','框架'],['ch','章节'],['doc','资料'],['plan','计划'],['box','收集箱']],meet:[['log','每次讨论'],['all','全部意见']],lit:[['lib','文献库'],['week','每周阅读'],['tag','标签与关键词'],['know','知识积累']],write:[['snip','写作素材'],['ob','Obsidian 笔记']],stat:[['num','总览'],['day','每日记录'],['week','每周复盘'],['rep','报告']]};
 const nvx=ls.get('nvx',{}),nvOn=k=>nvx[k]??k===page,subOf=k=>k==='thes'&&!(zCur()&&isTh(zCur()))?[]:SUBN[k]||[];
@@ -1686,7 +1688,7 @@ async function knowCh(c){if(!sample)return toast(NOAI);if(knowing!==null)return;
 
 /* ---------- 日志记录：diary/<日期> 是一篇日志，log 里 kind 为 me 的是随手记；Obsidian 里已有的日志只读显示 ---------- */
 const dg={d:today(),m:today().slice(0,7),e:false,c:'进展'},obT={},clock2=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())};
-const dayOf=n=>{const m=/^(\d{4})-?(\d\d)-?(\d\d)$/.exec(noteName(n.p));return m?m.slice(1).join('-'):''},obDays=()=>VT.daily?VT.notes.filter(n=>n.p.startsWith(VT.daily.dir)&&dayOf(n)):[],obNote=d=>obDays().find(n=>dayOf(n)===d);
+const dayOf=n=>{const m=/^(\d{4})-?(\d\d)-?(\d\d)$/.exec(noteName(n.p));return m?m.slice(1).join('-'):''},obDays=()=>VT.daily?VT.notes.filter(n=>dayOf(n)&&(n.p.startsWith(VT.daily.dir)||n.p.split('/').slice(0,-1).some(x=>/日志|日记|daily|journal|^logs?$/i.test(x)))):[],obNote=d=>obDays().find(n=>dayOf(n)===d);
 const dayHas=()=>new Set([...S.diary.filter(x=>x.text?.trim()).map(x=>x.id),...obDays().map(dayOf)]);
 const dgLead=d=>{const x=di(d);if(!x)return'在 Obsidian 中';const l=dVis(x.text).split('\n').map(t=>t.replace(/^\s*(?:[-*+]\s+)?(?:\[[ xX]\]\s*)?/,'').replace(/[*`]/g,'').trim()).find(t=>t&&!/^(#|>|---)/.test(t));return(l||'').slice(0,60)};
 async function readOb(){const o=page==='diary'&&obNote(dg.d);if(!o||obT[o.p]?.t===o.t)return;let x;try{x=(await dt.note(o.p)).text}catch(e){x=e.message}obT[o.p]={t:o.t,x:dVis(x)};if(page==='diary')draw()}
@@ -1771,12 +1773,12 @@ function tplDlg(){form=null;open=null;const n=tplPick();$('dh').textContent='日
 async function tplSet(v){const n={...strip(cfg),...v};if(!await save(()=>doc('meta','cfg').set(n)))return;cfg=n;if(!dgm?.on)dgm=null;else{await keepDay();dgm=null}$('dlg').close();document.activeElement?.blur?.();draw();toast('模板已更新')}
 async function dayBtn(id,b2){const d=dg.d,x=by('diary',d);
  if(id==='dge'){dg.e=true;dgm=null;dModel(d).on=true;return draw()}
- if(id==='dgok'){if(dgm&&!dg.raw&&!di(d))dgm.dirty=true;await keepDay();dg.e=dg.raw=false;dgm=null;document.activeElement?.blur?.();draw();if(!di(d))return toast('内容为空，未保存');if(cfg.ob&&VT.on&&!obNote(d))try{await dt.newNote('daily',d,obDay(d,di(d).text));await loadLinks();toast('已保存，并同步到 Obsidian')}catch(e){toast(e.message)}return}
+ if(id==='dgok'){if(dgm&&!dg.raw&&!di(d))dgm.dirty=true;await keepDay();dg.e=dg.raw=false;dgm=null;document.activeElement?.blur?.();draw();if(!di(d))return toast('内容为空，未保存');if(cfg.ob&&VT.on&&!obNote(d))try{const r=await newDay(d,obDay(d,di(d).text));await loadLinks();toast('已保存，并同步到 Obsidian：'+r.path)}catch(e){toast(e.message)}return}
  if(id==='dgr'){await keepDay();if(!dg.raw){const t=di(d)?.text||dBuild(dModel(d));if(!di(d)&&t)await upsert('diary',d,{text:t,edited:true})}dg.raw=!dg.raw;dg.e=true;dgm=null;document.activeElement?.blur?.();if(!dg.raw)dModel(d).on=true;return draw()}
  if(id==='dgt0')return tplDlg();
  if(id==='dgw'){if(diarying)return;await keepDay();const old=by('diary',d);dg.e=dg.raw=false;dgm=null;document.activeElement?.blur?.();try{await writeDiary(d);toast('日志已生成',old&&(()=>doc('diary',d).set(strip(old))))}catch(e){toast(errText(e))}return}
  if(id==='dgc')return navigator.clipboard.writeText(x.text).then(()=>toast('已复制')).catch(()=>toast('复制失败，请点击“修改”后手动复制'));
- if(id==='dgo'){try{const r=await dt.newNote('daily',d,obDay(d,x.text));toast('已保存到 Obsidian：'+r.path);await loadLinks()}catch(e){toast(e.message)}return}
+ if(id==='dgo'){try{const r=await newDay(d,obDay(d,x.text));toast('已保存到 Obsidian：'+r.path);await loadLinks()}catch(e){toast(e.message)}return}
  if(id==='dgd'){dgm=null;return del('diary',d)}}
 
 /* ---------- 讨论记录：meets 是一次讨论，notes 是其中的一条意见；ref 写明针对谁，如 papers/p2、sections/s4-1、tasks/t3 ---------- */
@@ -1916,7 +1918,7 @@ async function weekAi(){if(!sample)return toast(NOAI);if(wking)return;const w=wk
 let SY={on:false};const loadSync=async()=>{try{SY=await dt.sync();drawBar();if(page==='set')draw()}catch{}};
 const clock=t=>{const d=new Date(t);return(iso(d)===today()?'':cn(iso(d))+' ')+pad(d.getHours())+':'+pad(d.getMinutes())};
 const syncLine=()=>!SY.on?'':SY.err?'同步异常，请查看“设置”':`已同步${SY.peers?.length?`，另有 ${SY.peers.length} 台电脑`:''}`;
-function setPage(){return head('set','设置')+setup()+aiCard()+`<div class="g2 sets"><div class="card kv"><h2>连接</h2>${pthF('zotero',`${LB.err?esc(LB.err):LB.on?`已连接，${LB.items.length} 篇文献，${LB.items.filter(o=>o.pdf.some(p=>p.here)).length} 篇有本地 PDF`:''}`)}<label>PDF 打开方式<select id="c-pdf"><option value="">系统默认</option><option value="app" ${cfg.pdf==='app'?'selected':''}>软件内预览</option><option value="zotero" ${cfg.pdf==='zotero'?'selected':''}>Zotero 阅读器</option>${[...new Set([...apps,...(cfg.pdf&&!['zotero','app'].includes(cfg.pdf)?[cfg.pdf]:[])])].filter(a=>!/^zotero$/i.test(a)).map(a=>`<option value="${esc(a)}" ${a===cfg.pdf?'selected':''}>${esc(a)}</option>`).join('')}</select></label>${pthF('vault',`${VT.err?esc(VT.err):VT.on?`已连接，${VT.notes.length} 篇笔记，日志文件夹：${esc(VT.daily?.dir||'未找到')}`:''}`)}${pthF('thesis',`${TH.d?`已连接，${TH.d.docs.length} 篇笔记，${TH.d.figs.length} 张图，${TH.d.nums.length} 个数字`:TH.err?esc(TH.err):''}`)}<label class="cb"><input id="c-tauto" type="checkbox" ${cfg.tauto===false?'':'checked'}>进度修改自动同步到论文库</label></div>
+function setPage(){return head('set','设置')+setup()+aiCard()+`<div class="g2 sets"><div class="card kv"><h2>连接</h2>${pthF('zotero',`${LB.err?esc(LB.err):LB.on?`已连接，${LB.items.length} 篇文献，${LB.items.filter(o=>o.pdf.some(p=>p.here)).length} 篇有本地 PDF`:''}`)}<label>PDF 打开方式<select id="c-pdf"><option value="">系统默认</option><option value="app" ${cfg.pdf==='app'?'selected':''}>软件内预览</option><option value="zotero" ${cfg.pdf==='zotero'?'selected':''}>Zotero 阅读器</option>${[...new Set([...apps,...(cfg.pdf&&!['zotero','app'].includes(cfg.pdf)?[cfg.pdf]:[])])].filter(a=>!/^zotero$/i.test(a)).map(a=>`<option value="${esc(a)}" ${a===cfg.pdf?'selected':''}>${esc(a)}</option>`).join('')}</select></label>${pthF('vault',`${VT.err?esc(VT.err):VT.on?`已连接，${VT.notes.length} 篇笔记，${obDays().length} 篇日志`:''}`)}${pthF('thesis',`${TH.d?`已连接，${TH.d.docs.length} 篇笔记，${TH.d.figs.length} 张图，${TH.d.nums.length} 个数字`:TH.err?esc(TH.err):''}`)}<label class="cb"><input id="c-tauto" type="checkbox" ${cfg.tauto===false?'':'checked'}>进度修改自动同步到论文库</label></div>
 <div class="card kv"><h2>多设备同步</h2>${pthF('sync')}${!cfg.sync&&SY.clouds?.length?`<div class="row">${SY.clouds.map(c=>`<button data-cld="${esc(c.path)}" title="${esc(c.path)}">${esc(c.name)}</button>`).join('')}</div>`:''}${SY.on?`<ul class="l"><li><span class="t"><b>本机</b><small>${esc(SY.name)}${SY.wrote?'，'+clock(SY.wrote)+' 写出':''}</small></span></li>${(SY.peers||[]).map(p=>`<li><span class="t"><b>${esc(p.name)}</b><small>${p.os==='darwin'?'Mac，':''}最近同步 ${clock(p.at)}</small></span></li>`).join('')||'<li class="soft emp">暂无其他设备。请在其他设备安装应用并设置相同文件夹。</li>'}</ul>${SY.err?note('err',esc(SY.err)):''}`:''}<h2>外观</h2><label>系统名称<input id="c-name" maxlength="30" value="${esc(cfg.name||document.title)}"></label><label>主题<select id="c-theme"><option value="">跟随系统</option><option value="light" ${cfg.theme==='light'?'selected':''}>浅色</option><option value="dark" ${cfg.theme==='dark'?'selected':''}>深色</option><option value="eye" ${cfg.theme==='eye'?'selected':''}>护眼</option></select></label></div>
 <div class="card kv"><h2>扫描</h2><label>研究主题<input id="c-topic" maxlength="300" value="${esc(cfg.topic||'')}"></label>${pthF('root')}<label>忽略的文件夹<input id="c-skip" value="${esc(cfg.skip)}"></label><label>论文正文（Word）<select id="c-ms"><option value="">自动选择最新版本</option>${[...new Set([...(cfg.ms?[cfg.ms]:[]),...(local?.docx||[])])].map(p=>`<option ${p===cfg.ms?'selected':''} value="${esc(p)}">${esc(p)}</option>`).join('')}</select></label><label>正文目标词数<input id="c-target" type="number" min="0" value="${esc(cfg.target)}"></label></div>
 <div class="card kv"><h2>自动化</h2><label>每日提醒时间<span class="cbi dti"><input id="c-remind" class="tmx" inputmode="numeric" maxlength="5" value="${esc(cfg.remind)}" autocomplete="off"><button type="button" class="dtb" aria-label="选择时间">${ico('clock')}</button></span></label><label class="cb"><input id="c-auto" type="checkbox" ${cfg.auto?'checked':''}>自动生成每日简报和批注建议</label><label class="cb"><input id="c-ob" type="checkbox" ${cfg.ob?'checked':''}>日志保存后同步到 Obsidian</label></div></div>

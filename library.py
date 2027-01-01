@@ -576,7 +576,7 @@ class Vault:
         text = re.sub(r"^\s*(#.*|>.*|---.*)$", "", code, flags=re.M)
         text = re.sub(r"\[\[(?:[^\]|]*\|)?([^\]]*)\]\]", r"\1", re.sub(r"[*`]|!\[.*?\]\(.*?\)", "", text))
         todo = [t.strip()[:300] for t in re.findall(r"^[ \t]*[-*][ \t]+\[ \][ \t]+(\S.*)$", code, re.M)]
-        return {"title": (h.group(1).strip() if h else "")[:160], "type": fm.get("type", ""), "status": fm.get("status", ""), "topic": fm.get("topic", ""),
+        return {"title": (h.group(1).strip() if h else "")[:160], "type": fm.get("type", ""), "status": fm.get("status", ""), "topic": fm.get("topic", ""), "proj": fm.get("project", ""),
                 "tags": [x for x in re.split(r"[,\s\[\]]+", fm.get("tags", "")) if x][:12], "doi": doi.group(0).rstrip(".,;").lower() if doi else "",
                 "links": sorted(set(x.strip().split("/")[-1] for x in re.findall(r"\[\[([^\]|#^]+)", s)) - {""})[:200],
                 "todo": todo[:40], "lead": re.sub(r"\s+", " ", text).strip()[:180]}
@@ -613,14 +613,91 @@ def open_note(base, rel):
     launch("obsidian://open?path=" + urllib.parse.quote(str(p), safe=""))
 
 
-def new_note(vault, base, kind, name, text):
+LOGS = re.compile(r"日志|日记|daily|journal|^logs?$", re.I)
+
+
+def near(s):
+    return re.sub(r"[\W_]", "", s).lower()
+
+
+def paper_home(tree, p):
+    """某篇论文在库里的文件夹。按它的本地文件夹名和名称找，取层级最浅的。"""
+    name = re.sub(r"^(?:小?论文|paper)\s*[\d一二三四五六七八九]+[\s:：、.]*", "", p["name"], flags=re.I)
+    no = re.search(r"^(?:小?论文|paper)\s*([\d一二三四五六七八九]+)", p["name"], re.I)
+    no = no or next((m for m in (re.search(r"part[_ -]?(\d+)", d, re.I) for d in p["dirs"]) if m), None)
+    keys = [k for k in [near(short(d)) for d in p["dirs"]] + [near(name)] if len(k) > 3]
+    same = {near(d) for d in p["dirs"]} | set(keys)
+    if no:
+        n = no.group(1)
+        i = "一二三四五六七八九".index(n) + 1 if n in "一二三四五六七八九" else int(n) if n.isdigit() else 0
+        cn = "零一二三四五六七八九"[i] if 0 < i < 10 else n
+        same |= {"论文%s" % i, "论文" + cn, "小论文%s" % i, "第%s部分" % i, "第%s部分" % cn, "part%s" % i, "paper%s" % i}
+    if p["thesis"]:
+        same |= {"博论", "博士论文", "硕士论文", "学位论文"}
+
+    def score(f):
+        k = near(f)
+        if k in same:
+            return 3
+        if any(x in k for x in keys):
+            return 2
+        for x in keys:                         # 词尾不同也算，如 ecological 和 ecology
+            i = 0
+            while i < min(len(x), len(k)) and x[i] == k[i]:
+                i += 1
+            if i >= 8 and i >= .85 * max(len(x), len(k)):
+                return 1
+        return 0
+    hit = [(-score(d.split("/")[-1]), d.count("/"), d) for d in tree if score(d.split("/")[-1])]
+    return min(hit, key=lambda x: (x[1], x[0], x[2]))[2] if hit else ""
+
+
+def short(d):
+    """PhD_Part3_forest-model 取 forest-model。"""
+    b = d.replace("\\", "/").rstrip("/").split("/")[-1]
+    return re.sub(r"^(?:phd|msc)?[_ -]*(?:part|paper|论文)[_ -]*\d+[_ -]+", "", b, flags=re.I) or b
+
+
+def log_dir(base, notes, proj, papers):
+    """日志放进它所属论文的文件夹。不属于任何论文的放在公共的日志文件夹；只用一个日志文件夹的库照旧。返回 (文件夹, 文件名带不带横线)。"""
+    last = Vault.daily(notes) or {"dir": "日志记录", "dash": False}
+    tree = []
+    for top, dirs, _ in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d[0] != "." and d != "node_modules" and not LOGS.search(d))
+        tree += [(Path(top) / d).relative_to(base).as_posix() for d in dirs]
+    papers = [{"name": str(p.get("name") or ""), "dirs": [str(d) for d in p.get("dirs") or [] if d != "."], "thesis": bool(p.get("thesis"))} for p in papers if isinstance(p, dict)]
+    homes = [(p, paper_home(tree, p)) for p in papers]
+    word = last["dir"].split("/")[-1] if LOGS.search(last["dir"].split("/")[-1]) else "日志记录"
+
+    def logs(home):
+        sub = sorted((d.name for d in (base / home).iterdir() if d.is_dir() and LOGS.search(d.name)), key=lambda n: (n != word, n))
+        return home + "/" + (sub[0] if sub else word)
+    me = next(((p, h) for p, h in homes if near(proj) and near(p["name"]) == near(proj)), None)
+    if me and me[1]:
+        return logs(me[1]), last["dash"]
+    taken = [h for p, h in homes if h]
+    free = [o for o in notes if not any(o["p"].startswith(h + "/") for h in taken)]
+    if me:
+        old = Vault.daily([o for o in free if near(o.get("proj", "")) == near(proj)])
+        if old:                                # 文件夹名对不上，但以前的日志放在这里
+            return old["dir"], old["dash"]
+        if taken:                              # 别的论文都有自己的文件夹，给这篇也建一个，和它们放在一起
+            up = taken[0].rpartition("/")[0]
+            n = short(me[0]["dirs"][0]) if me[0]["dirs"] else me[0]["name"]
+            n = re.sub(r"\s+", " ", re.sub(r'[\\/:*?"<>|\r\n#^\[\]]', "", n)).strip(" .")[:60] or "论文"
+            return (up + "/" if up else "") + n + "/" + word, last["dash"]
+    d = Vault.daily(free)
+    return (d["dir"], d["dash"]) if d else (word, last["dash"]) if taken else (last["dir"], last["dash"])
+
+
+def new_note(vault, base, kind, name, text, proj="", papers=()):
     """只新建。同名的已经有了就停下，绝不覆盖。"""
     notes = vault.index(base)
     if kind == "daily":
         if not re.fullmatch(r"\d{4}-\d\d-\d\d", name):
             raise Missing("日期不对")
-        d = notes["daily"] or {"dir": "日志记录", "dash": False}
-        rel = d["dir"] + "/" + (name if d["dash"] else name.replace("-", ""))
+        folder, dash = log_dir(base, notes["notes"], proj, papers)
+        rel = folder + "/" + (name if dash else name.replace("-", ""))
     else:
         c = {}
         for o in notes["notes"]:
