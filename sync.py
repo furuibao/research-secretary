@@ -64,8 +64,24 @@ def save(path, obj):
             time.sleep(0.1)
 
 
+RANK = {"写作": 0, "代码": 1, "笔记": 2}       # 一天的文件太多时先留哪些，和 web/app.js 的 FK 一致
+
+
+def edits(x, y):
+    """同一天的“正文改动段落”。一边包含另一边就用多的那边，否则合在一起，最多 20 段。"""
+    if x["p"] != y["p"]:
+        return max(x, y, key=text)
+    a, b = set(x["x"]), set(y["x"])
+    if a == b:
+        return max(x, y, key=text)
+    if a > b or b > a:
+        return x if a > b else y
+    return {"p": x["p"], "x": sorted(a | b)[:20]}
+
+
 def union(a, b):
-    """合并同一个月的活动记录：文件按路径、提交按编号去重，两边都不丢。顺序无关，两台电脑算出来一样。"""
+    """合并同一个月的活动记录：文件按路径、提交按编号去重，两边都不丢。顺序无关，两台电脑算出来一样。
+    每天最多留几条和 web/app.js 的 doScan 一致，少了会把扫描到的记录截掉。"""
     out, da, db = {}, a.get("d") or {}, b.get("d") or {}
     for day in sorted(set(da) | set(db)):
         x, y = da.get(day) or {}, db.get(day) or {}
@@ -79,10 +95,12 @@ def union(a, b):
                     c[i["h"]] = i
             for k, m in (v.get("n") or {}).items():
                 n[k] = max(n.get(k, 0), m)
-        out[day] = {"f": sorted(f.values(), key=lambda i: (-i["t"], i["p"]))[:25], "c": sorted(c.values(), key=lambda i: (-i["t"], i["h"]))[:20], "n": n}
-        w = [v["w"] for v in (x, y) if v.get("w")]
-        if w:
-            out[day]["w"] = max(w)
+        keep = sorted(f.values(), key=lambda i: (RANK.get(i.get("k"), 3), -i["t"], i["p"]))[:60]
+        out[day] = {"f": sorted(keep, key=lambda i: (-i["t"], i["p"])), "c": sorted(c.values(), key=lambda i: (-i["t"], i["h"]))[:20], "n": n}
+        for k in sorted((set(x) | set(y)) - {"f", "c", "n"}):      # w 是正文词数，e 是正文改动；以后新增的内容也不丢
+            v = [i[k] for i in (x, y) if i.get(k)]
+            if v:
+                out[day][k] = v[0] if len(v) < 2 else max(v) if k == "w" else edits(*v) if k == "e" else max(v, key=text)
     return {**a, "d": out}
 
 
