@@ -6,6 +6,9 @@ async function api(path,body,raw){
  if(!r.ok){const e=await r.json().catch(()=>({}));throw Object.assign(Error(e.error||'操作失败'),{code:e.code||'error'})}
  return raw?r:r.json()}
 if(window.Desk)document.documentElement.classList.add('desk');
+/* Mac 上快捷键用 ⌘，回收站叫废纸篓 */
+const MAC=/^Mac/.test(navigator.platform),keyT=s=>MAC?s.replace(/Ctrl ?\+ ?Alt ?\+ ?/g,'⌥⌘').replace(/Ctrl( ?\+ ?| )/g,'⌘').replace(/回收站/g,'废纸篓'):s;
+if(MAC){document.documentElement.classList.add('mac');for(const e of document.querySelectorAll('[title*=Ctrl]'))e.title=keyT(e.title);for(const e of document.querySelectorAll('kbd'))e.textContent=keyT(e.textContent)}
 const Local={ai:'checking',port:null};
 
 /* ---------- 数据 ---------- */

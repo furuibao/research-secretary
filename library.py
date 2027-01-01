@@ -3,6 +3,8 @@
 import datetime, html, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
+import mac
+
 WIN = os.name == "nt"
 if WIN:                                       # conda 环境没激活时，sqlite3 的 dll 要自己指路
     _d = Path(sys.prefix) / "Library" / "bin"
@@ -28,7 +30,7 @@ def vault_dir(cfg):
     if cfg.get("vault"):
         return Path(cfg["vault"])
     try:                                      # Obsidian 自己记着有哪些库，取最近打开的
-        v = json.loads((Path(os.environ["APPDATA"]) / "obsidian" / "obsidian.json").read_text("utf-8"))["vaults"].values()
+        v = json.loads(((mac.SUPPORT if mac.ON else Path(os.environ["APPDATA"])) / "obsidian" / "obsidian.json").read_text("utf-8"))["vaults"].values()
         return Path(max(v, key=lambda x: (bool(x.get("open")), x.get("ts", 0)))["path"])
     except (KeyError, OSError, ValueError):
         return Path.home() / "Documents" / "Obsidian Vault"
@@ -224,6 +226,8 @@ def find_pdf(z, base, key):
 
 def pdf_apps():
     """电脑上装了哪些 PDF 软件（从 Windows 的“打开方式”里找）。"""
+    if mac.ON:
+        return mac.pdf_apps()
     if not WIN:
         return {}
     import winreg
@@ -260,7 +264,7 @@ def launch(uri):
     if WIN:
         os.startfile(uri)
     else:
-        subprocess.Popen(["xdg-open", uri])
+        subprocess.Popen(["/usr/bin/open" if mac.ON else "xdg-open", uri])
 
 
 def open_paper(z, base, key, how, page, app):
@@ -276,6 +280,8 @@ def open_paper(z, base, key, how, page, app):
     exe = pdf_apps().get(app) if app else None
     if not exe:
         return launch(a["file"])
+    if mac.ON:
+        return subprocess.Popen(["/usr/bin/open", "-a", exe, a["file"]])
     acro = page and re.search("acro", Path(exe).name, re.I)
     subprocess.Popen([exe] + (["/A", "page=%d" % page] if acro else []) + [a["file"]])
 

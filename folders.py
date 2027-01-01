@@ -3,6 +3,8 @@
 import ctypes, os, subprocess, threading
 from pathlib import Path
 
+import mac
+
 WIN = os.name == "nt"
 _one = threading.Lock()
 
@@ -45,6 +47,8 @@ def pick(title="", at=""):
     try:
         if WIN:
             return _dialog(title or "选择文件夹", at)
+        if mac.ON:
+            return mac.pick(title, at)
         try:
             r = subprocess.run(["zenity", "--file-selection", "--directory"], stdout=subprocess.PIPE)
             return r.stdout.decode().strip()

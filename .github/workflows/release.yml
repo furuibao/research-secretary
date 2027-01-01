@@ -1,4 +1,4 @@
-# 推送版本标签（如 v1.3）后自动打包，并把安装包放到 Releases
+# 推送版本标签（如 v1.3）后自动打包 Windows 和 Mac 安装包，并放到 Releases
 name: release
 on:
   push:
@@ -8,22 +8,50 @@ on:
       tag: {description: '已有的标签，如 v1.3', required: true}
 permissions:
   contents: write
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
 jobs:
-  build:
+  windows:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
         with: {ref: '${{ inputs.tag || github.ref }}'}
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
       - run: sh installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with: {name: windows, path: 'dist/*.exe', compression-level: 0, if-no-files-found: error}
+  mac:
+    strategy:
+      matrix:
+        include: [{os: macos-15, arch: arm64}, {os: macos-15-intel, arch: x64}]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ inputs.tag || github.ref }}'}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: bash installer/build-mac.sh ${{ matrix.arch }}
+      - name: 安装后试运行
+        run: bash installer/test-mac.sh dist/*.dmg
+      - uses: actions/upload-artifact@v4
+        with: {name: 'mac-${{ matrix.arch }}', path: 'dist/*.dmg', compression-level: 0, if-no-files-found: error}
+  publish:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: '${{ inputs.tag || github.ref }}'}
+      - uses: actions/download-artifact@v4
+        with: {path: dist, merge-multiple: true}
       - name: 核对版本号并发布
         run: |
-          V="${TAG#v}"; F="dist/research-secretary-$V-setup.exe"; test -f "$F"
-          (cd dist && sha256sum "research-secretary-$V-setup.exe" > SHA256.txt)
+          V="${TAG#v}"; cd dist; F="research-secretary-$V"
+          test -f "$F-setup.exe"; test -f "$F-mac-arm64.dmg"; test -f "$F-mac-x64.dmg"
+          sha256sum "$F"* > SHA256.txt; cd ..
           awk -v v="$V" 'index($0,"## " v "（")==1{p=1;next} /^## /{p=0} p' 更新说明.md > notes.md
           gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "科研管理系统 $V" --notes-file notes.md
-          gh release upload "$TAG" "$F" dist/SHA256.txt --clobber
+          gh release upload "$TAG" dist/* --clobber

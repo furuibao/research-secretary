@@ -3,10 +3,12 @@
   账号登录  用电脑上官方的命令行工具（Claude Code、Codex），费用算在自己的订阅里
   密钥      任何提供 OpenAI 兼容接口或 Anthropic 接口的服务
   本机模型  Ollama、LM Studio 等，不联网
-连接存在 data/ai.json。密钥用 Windows 自带的加密（DPAPI）保存，只有本机的这个账号能解开；不进同步、备份和日志，也不会发给网页。
+连接存在 data/ai.json。密钥用系统自带的加密保存（Windows 是 DPAPI，Mac 是钥匙串），只有本机的这个账号能解开；不进同步、备份和日志，也不会发给网页。
 """
 import base64, datetime, ipaddress, json, os, queue, re, secrets, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
+
+import mac
 
 WIN = os.name == "nt"
 # 编号: (名称, 分组, 接口类型, 地址, 优先选的模型, 获取密钥的页面)
@@ -60,6 +62,8 @@ def _dpapi(b, lock):
 def lock(key):
     if not key:
         return ""
+    if mac.ON:
+        return "kc:" + mac.put_key(key)
     return "dp:" + base64.b64encode(_dpapi(key.encode(), True)).decode() if WIN else "b:" + base64.b64encode(key.encode()).decode()
 
 
@@ -68,6 +72,8 @@ def unlock(s):
         return ""
     k, _, v = s.partition(":")
     try:
+        if k == "kc":
+            return mac.get_key(v)
         b = base64.b64decode(v)
         return (_dpapi(b, False) if k == "dp" else b).decode()
     except (OSError, ValueError, AttributeError):
@@ -98,7 +104,11 @@ class Box:
 
     def save(self, d):
         with self.lock:
+            was = {c.get("key") for c in self.load()["list"]} if mac.ON else set()
             self._save(self.file, d)
+            for k in was - {c.get("key") for c in d["list"]}:      # 不再用的密钥从钥匙串里删掉
+                if str(k).startswith("kc:"):
+                    mac.drop_key(k[3:])
 
     def public(self):
         """给网页看的，不含密钥。"""

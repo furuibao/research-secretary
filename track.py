@@ -8,6 +8,7 @@
 import datetime
 import hashlib
 import json
+import os
 import re
 import threading
 
@@ -105,6 +106,51 @@ def rows(f):
     return o
 
 
+def logs(d, pid):
+    """本机的记录，加上别的电脑同步过来的，按时间排。别的电脑的单独放，不写进本机那份。"""
+    o = [x for f in (files(d, pid)[0], *sorted((d / "其他设备").glob("*/" + pid + ".jsonl"))) for x in rows(f)]
+    return sorted(o, key=lambda x: x.get("t") or 0)
+
+
+def give(d):
+    """同步时写出本机的记录和最近一次的样子。"""
+    with LOCK:
+        o = {}
+        for g in sorted(d.glob("*.json")):
+            try:
+                o[g.stem] = {"at": int(g.stat().st_mtime * 1000), "snap": json.loads(g.read_bytes()), "log": rows(g.with_suffix(".jsonl"))}
+            except (OSError, ValueError):
+                pass
+        return o
+
+
+def take(d, dev, got):
+    """收下另一台电脑的记录。它改得更晚时，也换成它那时的样子，不然下次会把它改的当成本机改的再记一遍。"""
+    with LOCK:
+        for pid, x in got.items():
+            try:
+                f, g = files(d, pid)
+                snap, at, log = x["snap"], int(x["at"]), x["log"]
+                if not isinstance(snap, dict) or not isinstance(log, list) or not all(isinstance(r, dict) and isinstance(r.get("d"), list) for r in log):
+                    continue
+            except (thesis.Missing, KeyError, TypeError, ValueError, AttributeError):
+                continue
+            p = d / "其他设备" / dev / f.name
+            b = "".join(js(r) + "\n" for r in log).encode("utf-8")
+            if b != (p.read_bytes() if p.is_file() else b""):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                thesis.put(p, b)
+            try:
+                own = json.loads(g.read_bytes()) if g.is_file() else None
+            except ValueError:
+                own = None
+            # 一台接了论文库、一台没接时，两边的“样子”来源不同，各用各的
+            if not own or own.get("L") == snap.get("L") and at > int(g.stat().st_mtime * 1000) + 1:
+                d.mkdir(parents=True, exist_ok=True)
+                thesis.put(g, js(snap).encode("utf-8"))
+                os.utime(g, (at / 1000, at / 1000))
+
+
 def readme(old, name, block):
     """只动两个标记中间的部分，其他一个字不改。没有标记就放在第一个二级标题前面。"""
     if old is None:
@@ -178,7 +224,7 @@ def save(d, b, folder, keep):
                 r = find_readme(folder) if folder.is_dir() else None
                 was = r.read_bytes() if r and r.is_file() else None
                 if r and (ch or was and A.encode() in was):
-                    l = [(datetime.datetime.fromtimestamp(x["t"]), y) for x in reversed(rows(f)[-5:] + ([json.loads(line)] if ch else [])) for y in x["d"]][:5]
+                    l = [(datetime.datetime.fromtimestamp(x["t"]), y) for x in reversed(logs(d, pid)[-5:] + ([json.loads(line)] if ch else [])) for y in x["d"]][:5]
                     tail = "\n\n### 最近修改\n\n" + "\n".join("- %s　%s" % (a.strftime("%Y-%m-%d"), ACT.get(y["k"], "") + " ".join(y["w"].split())) for a, y in l) if l else ""
                     new = readme(was, str(b.get("name") or folder.name), A + "\n" + str(b.get("readme")).strip() + tail + "\n\n" + Z)
                     if new != was:
@@ -214,6 +260,7 @@ def undo(und):
 def read(d, pid, skip=0, n=60):
     """从新到旧读一段。"""
     with LOCK:
-        l = rows(files(d, pid)[0])
+        files(d, pid)
+        l = logs(d, pid)
     l.reverse()
     return {"n": len(l), "l": l[skip:skip + n]}

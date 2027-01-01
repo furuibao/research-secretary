@@ -1,6 +1,6 @@
 # Third-party files
 
-- Installer only: Electron, MIT, see `LICENSE.electron.txt` and `LICENSES.chromium.html` in the install folder; CPython, PSF License, see `resources/core/python/LICENSE.txt`
+- Installer only: Electron, MIT, see `LICENSE.electron.txt` and `LICENSES.chromium.html` in the install folder; CPython, PSF License, see `resources/core/python/LICENSE.txt` (the Mac version uses the python-build-standalone build of CPython)
 - `web/pdfjs/`: PDF.js, Apache 2.0, see `web/pdfjs/LICENSE` and `web/pdfjs/cmaps/LICENSE`
 - `web/viewer/`: CodeMirror, docx-preview, UTIF2, JSZip and their dependencies, see `web/viewer/LICENSES.txt`
 - `论文库模板/obsidian/plugins/dataview/`: Dataview 0.5.68, MIT, Copyright (c) 2021 Michael Brenan, same license text as Three.js below

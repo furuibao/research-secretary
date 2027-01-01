@@ -9,11 +9,11 @@
 多台电脑同步见 sync.py。
 对研究文件夹只读。Obsidian 笔记和论文库只在你改了东西时才写，写之前先备份；文献标签改了以后请 Zotero 自己写，不碰它的数据库。
 """
-import base64, datetime, hashlib, html, json, mimetypes, os, queue, re, secrets, shutil, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser, zipfile
+import base64, datetime, hashlib, html, json, mimetypes, os, queue, re, secrets, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import ai, files, folders, library, repo, shelf, sync, taskicon, thesis, track
+import ai, files, folders, library, mac, repo, shelf, sync, taskicon, thesis, track
 
 # ---------- 可以改的设置 ----------
 PORT = 8790                 # 被别的程序占用时会自动往后找
@@ -23,15 +23,19 @@ KEEP_BACKUPS = 60           # 保留多少天的备份
 
 APP = Path(__file__).resolve().parent
 WEB = APP / "web"
-WIN = os.name == "nt"
+WIN, MAC = os.name == "nt", mac.ON
+if MAC:
+    mac.path()
 # 用安装包装的：程序和记录分开放，升级、卸载都碰不到记录。直接用源码时，记录在程序旁边的 data 里
 INSTALLED = (APP / "installed").is_file()
-DATA = Path(os.environ.get("RS_DATA") or (Path(os.environ["LOCALAPPDATA"]) / "ResearchSecretary" / "data" if INSTALLED and WIN else APP / "data"))
+DATA = Path(os.environ.get("RS_DATA") or (Path(os.environ["LOCALAPPDATA"]) / "ResearchSecretary" / "data" if INSTALLED and WIN else mac.SUPPORT / "ResearchSecretary" / "data" if INSTALLED and MAC else APP / "data"))
 APP_ID = "research-secretary-app"
 DB_FILE, SEED = DATA / "secretary.json", APP / "seed.json"
 HIDE = {"creationflags": 0x08000000} if WIN else {}      # 不弹黑窗口
 # 应用文件夹被整个删掉或替换时，还能从这里找回来
-SAFE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "research_secretary_backup" / hashlib.sha1(os.path.normcase(str(APP)).encode()).hexdigest()[:8]
+SAFE = Path(os.environ.get("LOCALAPPDATA") or (mac.SUPPORT if MAC else Path.home() / ".local" / "share")) / "research_secretary_backup" / hashlib.sha1(os.path.normcase(str(APP)).encode()).hexdigest()[:8]
+if MAC and INSTALLED:                          # Mac 上应用可以随意挪位置，不按位置区分
+    SAFE = SAFE.with_name("app")
 TOKEN = secrets.token_urlsafe(24)
 NAME = "科研管理系统"     # 默认名字，在“设置”里可以改
 ZOT, VAULT, THES = library.Zotero(DATA / "pdf_notes.json"), library.Vault(), thesis.Lib()
@@ -74,7 +78,7 @@ class Store:
         DATA.mkdir(parents=True, exist_ok=True)
         self.fresh = not DB_FILE.exists()
         self.docs = self._load()
-        self.sync = sync.Sync(self, DATA, SEED, self.fresh)
+        self.sync = sync.Sync(self, DATA, SEED, self.fresh, track)
 
     def _load(self):
         if not DB_FILE.exists():
@@ -291,6 +295,8 @@ GIT = threading.Lock()
 
 
 def git_exe():
+    if MAC:
+        return mac.git()
     return find_exe("git", r"%ProgramFiles%\Git\cmd\git.exe", r"%LOCALAPPDATA%\Programs\Git\cmd\git.exe")
 
 
@@ -336,7 +342,10 @@ def open_path(p, how=""):
     """how：空是默认程序，with 是由用户选程序，show 是在文件夹里定位。会运行的类型（.py、.js）不直接打开。"""
     if not p.exists():
         raise Problem("文件已移动或重命名", "ENOENT")
-    if not WIN:
+    if MAC:
+        safe = ext(p.name) in OPENABLE or p.is_dir() and p.suffix != ".app"
+        mac.start(p, how if how == "show" or how == "with" and p.is_file() else "" if safe else "show")
+    elif not WIN:
         subprocess.Popen(["xdg-open", str(p.parent if how == "show" else p)])
     elif how == "with" and p.is_file():
         subprocess.Popen('rundll32.exe shell32.dll,OpenAs_RunDLL %s' % p)
@@ -344,6 +353,14 @@ def open_path(p, how=""):
         os.startfile(str(p))
     else:
         subprocess.Popen('explorer /select,"%s"' % p)
+
+
+def start(p):
+    """用默认程序打开应用自己的文件或文件夹。"""
+    if WIN:
+        os.startfile(str(p))
+    else:
+        subprocess.Popen(["/usr/bin/open" if MAC else "xdg-open", str(p)])
 
 
 DRAFT = {}
@@ -778,6 +795,8 @@ def ai_login(v="claude"):
     exe = codex_exe() if v == "codex" else claude_exe()
     if not exe:
         raise Problem("未安装 " + ai.VENDORS["codex" if v == "codex" else "claude"][0], "missing")
+    if MAC:
+        return mac.terminal([exe, *(["login"] if v == "codex" else ["auth", "login"])])
     subprocess.Popen([exe, *(["login"] if v == "codex" else ["auth", "login"])], cwd=str(DATA), env=claude_env(), **({"creationflags": 0x00000010} if WIN else {}))
 
 
@@ -790,7 +809,7 @@ def mcp_cmd(cfg):
 
 def lines(cmd, send):
     """运行一个命令行工具，逐行产出它的输出；没有新内容时产出 None，最后产出 ("end", 错误输出)。不再要结果时连同子进程一起停掉。"""
-    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(DATA), env=claude_env(), **HIDE)
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=str(DATA), env=claude_env(), start_new_session=not WIN, **HIDE)
     q, err, end = queue.Queue(), [], time.monotonic() + AI_TIMEOUT
 
     def feed():
@@ -830,7 +849,10 @@ def lines(cmd, send):
             if WIN:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **HIDE)
             else:
-                p.kill()
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)      # 连同它开的子进程
+                except OSError:
+                    p.kill()
         p.wait()
 
 
@@ -1344,6 +1366,7 @@ class Handler(BaseHTTPRequestHandler):
             d = DATA / "修改记录"
             if b.get("undo"):
                 track.undo(FIGU.pop(b["undo"], None) or fail("无法撤销"))
+                self.server.store.sync.dirty = True
                 self.send(200, {})
             else:
                 try:
@@ -1356,6 +1379,7 @@ class Handler(BaseHTTPRequestHandler):
                 r["u"] = secrets.token_hex(8) if u and b.get("keep") else ""
                 if r["u"]:
                     FIGU[r["u"]] = u
+                self.server.store.sync.dirty = True
                 self.send(200, r)
         elif path == "/api/tlit":                     # 文献笔记的阅读状态、章节、核心
             self.send(200, THES.lit(thesis.folder(cfg), b.get("k"), b.get("l"), DATA / "文献修改记录.jsonl"))
@@ -1363,12 +1387,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, THES.toc(thesis.folder(cfg), b.get("text"), DATA / "论文库备份"))
         elif path == "/api/helpopen":
             f = APP / "使用说明.md"
-            os.startfile(str(f)) if WIN else subprocess.Popen(["xdg-open", str(f)])
+            start(f)
             self.send(200, {})
         elif path == "/api/newnote":
             self.send(200, {"path": library.new_note(VAULT, library.vault_dir(cfg), b.get("kind"), str(b.get("name") or ""), str(b.get("text") or ""))})
         elif path == "/api/data":
-            os.startfile(str(DATA)) if WIN else subprocess.Popen(["xdg-open", str(DATA)])
+            start(DATA)
             self.send(200, {})
         elif path == "/api/uptext":
             self.send(200, {"n": len(up_text(b.get("id"), str(b.get("text") or "")))})
@@ -1376,7 +1400,7 @@ class Handler(BaseHTTPRequestHandler):
             f = up_file(b.get("id"))
             if ext(f.name) not in OPENABLE:
                 raise Problem("不支持打开此类文件")
-            os.startfile(str(f)) if WIN else subprocess.Popen(["xdg-open", str(f)])
+            start(f)
             self.send(200, {})
         elif path == "/api/aiconnect":                # 核对密钥，读出模型列表
             self.send(200, ai.connect(BOX, b))
@@ -1460,7 +1484,7 @@ def shortcut(folder, remove=False):
     print("好了")
 
 
-CODE = [APP / "ai.py", APP / "files.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "shelf.py", APP / "taskicon.py", APP / "thesis.py", APP / "track.py", APP / "server.py"]
+CODE = [APP / "ai.py", APP / "files.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "mac.py", APP / "repo.py", APP / "shelf.py", APP / "taskicon.py", APP / "thesis.py", APP / "track.py", APP / "server.py"]
 
 
 def stamp():
@@ -1492,7 +1516,7 @@ def keep_up(store):
 
 
 def leave(store):
-    store.sync.tick()
+    store.sync.tick(True)
     store.mirror()
 
 

@@ -13,6 +13,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
+import mac
+
 WIN = sys.platform == "win32"
 TEXT = set("md markdown txt log tex bib ris cls sty bst py pyw pyi js mjs cjs ts jsx tsx json geojson r rmd qmd m jl c h cpp hpp cc cs java go rs rb php pl lua sh bash zsh bat cmd ps1 sql "
            "yaml yml toml ini cfg conf env properties xml html htm css scss svg csv tsv dat asc prj cpg gitignore gitattributes editorconfig makefile dockerfile nsi vbs vb f f90 for pro".split())
@@ -484,6 +486,9 @@ def trash(p, keep):
         r = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
         if r or op.aborted or p.exists():
             raise FileError("未移到回收站，文件可能正被其他软件占用")
+    elif mac.ON:
+        if not mac.trash(p):
+            raise FileError("未移到废纸篓，文件可能正被其他软件占用")
     else:
         d = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "Trash" / "files"
         d.mkdir(parents=True, exist_ok=True)
