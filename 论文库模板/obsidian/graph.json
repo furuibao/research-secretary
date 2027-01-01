@@ -1,0 +1,48 @@
+{
+  "colorGroups": [
+    {
+      "query": "path:1_框架",
+      "color": {
+        "a": 1,
+        "rgb": 3042740
+      }
+    },
+    {
+      "query": "path:2_章节",
+      "color": {
+        "a": 1,
+        "rgb": 5020266
+      }
+    },
+    {
+      "query": "path:3_资料/文献",
+      "color": {
+        "a": 1,
+        "rgb": 10193878
+      }
+    },
+    {
+      "query": "path:3_资料",
+      "color": {
+        "a": 1,
+        "rgb": 15773006
+      }
+    },
+    {
+      "query": "path:4_计划",
+      "color": {
+        "a": 1,
+        "rgb": 14242639
+      }
+    },
+    {
+      "query": "path:5_收集箱",
+      "color": {
+        "a": 1,
+        "rgb": 6013150
+      }
+    }
+  ],
+  "collapse-color-groups": false,
+  "search": "-path:6_存档 -path:7_系统"
+}

@@ -15,8 +15,8 @@ import thesis
 
 LOCK = threading.RLock()
 VS = {"name": "名称", "q": "总问题", "pq": "研究问题", "journal": "目标期刊或来源", "next": "当前重点", "stage": "阶段", "goal": "最终目标", "sg": "阶段性目标", "tg": "完成标准", "due": "计划完成日期"}
-CS = {"n": "章节名称", "q": "核心问题", "ti": "题目", "gi": "本章摘要", "lk": "与下一章的衔接"}
-SS = {"n": "小节名称", "x": "内容", "s": "写作状态"}
+CS = {"n": "章节名称", "q": "核心问题", "ti": "题目", "gi": "本章摘要", "lk": "与下一章的衔接", "du": "计划完成日期"}
+SS = {"n": "小节名称", "x": "内容", "s": "写作状态", "sub": "层级"}
 ACT = {"s+": "新增小节：", "s-": "删除小节：", "c+": "新增章节：", "c-": "删除章节：", "sm": "移动小节："}
 A, Z = "<!-- 科研管理系统：自动更新的部分，开始 -->", "<!-- 科研管理系统：自动更新的部分，结束 -->"
 
@@ -47,6 +47,11 @@ def diff(o, n):
         a, b = o["v"].get(f), n["v"].get(f)
         if f in o["v"] and f in n["v"] and a != b:
             add("v", t, a, b, f=f)
+    fo, fn = o["v"].get("fm"), n["v"].get("fm")                 # 论文框架里的几块，按标题比
+    if fo is not None and fn is not None:
+        for h, b in fn.items():
+            if h in fo and fo[h] != b:
+                add("fm", "论文框架 · " + h, fo[h], b, f=h)
     oc, nc = {g["c"]: g for g in o["l"]}, {g["c"]: g for g in n["l"]}
     many = len(nc) > 1 or len(oc) > 1
     wc = lambda g: (g.get("n") or "摘要、附录") if many else ""
@@ -67,15 +72,15 @@ def diff(o, n):
     at = lambda l: {s["i"]: (g, j, s) for g in l for j, s in enumerate(g["s"])}
     os_, ns = at(o["l"]), at(n["l"])
     ws = lambda g, s: " · ".join(x for x in (wc(g), s["n"]) if x)
-    full = lambda g, j, s: {"n": s["n"], "x": s["x"], "s": s["s"], "c": g["c"], "j": j}
+    full = lambda g, j, s: {"n": s["n"], "x": s["x"], "s": s["s"], "c": g["c"], "j": j, **({"sub": 1} if s.get("sub") else {})}
     for i, (g, j, s) in ns.items():
         if i not in os_:
             add("s+", ws(g, s), None, full(g, j, s), i=i)
             continue
         h, k, p = os_[i]
         for f, t in SS.items():
-            if p[f] != s[f]:
-                add("s", ws(g, s) + " · " + t, p[f], s[f], i=i, f=f)
+            if (p.get(f) or 0) != (s.get(f) or 0) if f == "sub" else p[f] != s[f]:
+                add("s", ws(g, s) + " · " + t, p.get(f, 0), s.get(f, 0), i=i, f=f)
         if h["c"] != g["c"]:
             add("sm", ws(g, s), {"c": h["c"], "j": k, "n": wc(h)}, {"c": g["c"], "j": j, "n": wc(g)}, i=i)
     for i, (g, j, s) in os_.items():

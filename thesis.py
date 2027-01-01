@@ -112,6 +112,11 @@ def save_note(base, rel, text, sig, keep):
     return dict(raw_note(base, rel), old=was["text"])
 
 
+def cells(line):
+    """表格一行拆成格；\\| 是格子里的竖线，照原样留着。"""
+    return [x.strip() for x in re.split(r"(?<!\\)\|", line.strip()[1:].rstrip()[:-1] if line.strip().endswith("|") else line.strip()[1:])]
+
+
 def one(s):
     """写进一行里的字：去掉换行；连续冒号会被 Obsidian 当成登记的值，换成全角。"""
     return re.sub(r"\s+", " ", str(s or "")).strip().replace("::", "：：")
@@ -199,7 +204,7 @@ class Lib:
         """每页里 (代号:: 值) 和开头的属性，供正文里 `= [[页名]].代号` 引用。"""
         v = {}
         for rel, (s, _) in files.items():
-            if rel.startswith(("6_存档", "7_系统")):
+            if rel.startswith(("6_存档", "7_系统")) and not rel.startswith("6_存档/已删除章节/"):
                 continue
             fm, body = front(s)
             d = v.setdefault(rel.rsplit("/", 1)[-1][:-3], {})
@@ -229,7 +234,7 @@ class Lib:
                     docs.append({"p": rel, "n": part[-1][:-3], "g": GROUP.get(part[0], "首页"), "t": t})
                 continue
             fm, body = front(s)
-            c = int(fm["chapter"]) if re.fullmatch(r"\d{1,2}", fm.get("chapter", "")) else None
+            c = int(fm["chapter"]) if re.fullmatch(r"\d{1,3}", fm.get("chapter", "")) else None
             typ = fm.get("type", "")
             docs.append({"p": rel, "n": part[-1][:-3], "g": "文献" if rel.startswith("3_资料/文献") else GROUP.get(part[0], ""), "t": t, "c": c, "s": fm.get("title", "") if typ != "章" else ""})
             if rel.startswith("3_资料/文献"):
@@ -257,7 +262,7 @@ class Lib:
                 kv = dict((k, x.strip()) for k, x in KV.findall(line)) if "::" in line else {}
                 if typ == "章" and "sec" in kv:
                     st = kv.get("state", "")
-                    chs.setdefault(c, {}).setdefault("secs", []).append({"no": kv["sec"], "state": STATE.index(st) if st in STATE else -1, "i": i, "raw": line,
+                    chs.setdefault(c, {}).setdefault("secs", []).append({"no": kv["sec"], "sub": kv["sec"].count(".") > 1, "state": STATE.index(st) if st in STATE else -1, "i": i, "raw": line,
                                                                       "name": self.clean(re.sub(r"\s*—.*", "", re.sub(r"^[-*\s]*|\(\w+::[^)]*\)", "", line)), v), "text": self.clean(line.split("—", 1)[1], v) if "—" in line else ""})
                 elif "fig" in kv:
                     img, loc = kv.get("img", ""), kv.get("local", "")
@@ -275,12 +280,88 @@ class Lib:
                 o.update({"c": c, "p": rel, "title": fm.get("title", ""), "stage": fm.get("stage", ""), "due": fm.get("due", ""), "pages": fm.get("pages", ""), "gist": self.clean(re.sub(r"^>\s?", "", a.group(1), flags=re.M).replace("\n", " "), v) if a else "", "t": t})
         fr = fs.get("1_框架/论文框架.md", ("", 0))[0]
         q = re.search(r"\[!abstract\] 总问题\n((?:>.*\n?)+)", fr)
+        no = self.nos(chs)
         link = {}
-        for a, b, x in re.findall(r"^- \*\*第 (\d) 章 → 第 (\d) 章\*\*[：:]\s*(.+)$", fr, re.M):
-            link[a + "-" + b] = self.clean(x, v)
+        for a, b, x in re.findall(r"^- \*\*第 (\d+) 章 → 第 (\d+) 章\*\*[：:]\s*(.+)$", fr, re.M):
+            link["%s-%s" % (no.get(int(a), a), no.get(int(b), b))] = self.clean(x, v)
         dec = [[self.clean(x, v) for x in r] for r in re.findall(r"^\|\s*(\d{4}-\d\d-\d\d)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*$", fs.get("1_框架/决策记录.md", ("", 0))[0], re.M)]
-        return {"dir": str(base), "ch": sorted(chs.values(), key=lambda o: o.get("c") or 9), "figs": figs, "nums": nums, "tasks": tasks, "docs": docs, "dec": dec, "link": link,
+        return {"dir": str(base), "ch": sorted(chs.values(), key=lambda o: o.get("c") or 9), "figs": figs, "nums": nums, "tasks": tasks, "docs": docs, "dec": dec, "link": link, "frame": self.blocks(fr, v),
                 "q": self.clean(re.sub(r"^>\s?", "", q.group(1), flags=re.M).split("\n")[0], v) if q else "", "t": max([t for _, t in fs.values()] or [0]), "local": sett}
+
+    @staticmethod
+    def nos(chs):
+        """笔记名里的“第 N 章”对应哪一章的编号。换过次序以后两者不同。"""
+        o = {}
+        for c, x in chs.items():
+            m = re.match(r"第(\d+)章", (x.get("p") or "").rsplit("/", 1)[-1])
+            if m and c is not None:
+                o[int(m.group(1))] = c
+        return o
+
+    @staticmethod
+    def where(base):
+        """{章的编号: {p: 章节笔记}}"""
+        o = {}
+        for p in (base / "2_章节").glob("*/*.md"):
+            fm = front(p.read_text("utf-8", "replace").replace("\r\n", "\n"))[0]
+            if fm.get("type") == "章" and re.fullmatch(r"\d{1,3}", fm.get("chapter", "")):
+                o[int(fm["chapter"])] = {"p": p.name}
+        return o
+
+    def blocks(self, s, v):
+        """论文框架里可以改的几块：表格、编号列表、流程图里的字。i、j 是起止行，raw 是原文。"""
+        o, lines, head, i, fence = [], s.split("\n"), "", 0, ""
+        while i < len(lines):
+            x, j = lines[i], i + 1
+            h = re.match(r"#{2,4}\s+(.+)", x)
+            if h:
+                head = h.group(1).strip()
+            if x.startswith("```"):
+                while j < len(lines) and not lines[j].startswith("```"):
+                    j += 1
+                if x.strip() == "```mermaid":
+                    raw = "\n".join(lines[i + 1:j])
+                    o.append({"k": "flow", "h": "流程图", "i": i + 1, "j": j, "raw": raw, "rows": [[re.sub(r"<br\s*/?>", "\n", y)] for y in re.findall(r'"([^"\n]*)"', raw)]})
+                j += 1
+            elif x.startswith("|") and j < len(lines) and re.match(r"^\|[\s:|-]+\|\s*$", lines[j]):
+                while j < len(lines) and lines[j].startswith("|"):
+                    j += 1
+                g = [cells(y) for y in lines[i:j]]
+                o.append({"k": "table", "h": head, "i": i, "j": j, "raw": "\n".join(lines[i:j]), "head": [self.clean(y, v) for y in g[0]], "rows": [[self.clean(y, v) for y in r] + [""] * (len(g[0]) - len(r)) for r in g[2:]],
+                          "fix": bool(g[2:]) and all(re.match(r"\[\[(旧?第\d+章|前置)", r[0]) for r in g[2:]) and "各章" in head})
+            elif re.match(r"1\. ", x):
+                while j < len(lines) and re.match(r"\d+\. ", lines[j]):
+                    j += 1
+                o.append({"k": "list", "h": head, "i": i, "j": j, "raw": "\n".join(lines[i:j]), "rows": [[self.clean(re.sub(r"^\d+\.\s+", "", y), v)] for y in lines[i:j]]})
+            i = j
+        return o
+
+    def reblock(self, b, rows, v):
+        """把改过的一块写回原文的样子。rows：[{o: 原来第几行, c: [各格]}]"""
+        if b["k"] == "flow":
+            new = [re.sub(r"\s*\n\s*", "<br/>", str(r["c"][0]).strip()).replace('"', "”") for r in rows]
+            if len(new) != len(b["rows"]) or not all(new):
+                raise Missing("流程图的文字不能为空")
+            it = iter(new)
+            return re.sub(r'"[^"\n]*"', lambda m: '"%s"' % next(it), b["raw"])
+        lines, out = b["raw"].split("\n"), []
+        if b["k"] == "list":
+            for n, r in enumerate(rows):
+                o, t = r.get("o"), one(r["c"][0])
+                if not t:
+                    raise Missing("内容不能为空")
+                was = re.sub(r"^\d+\.\s+", "", lines[o]).strip() if o is not None else ""
+                out.append("%d. %s" % (n + 1, self.weave(was, t, v) if o is not None else t))
+            return "\n".join(out)
+        for r in rows:
+            o, c = r.get("o"), [one(x) for x in r["c"]]
+            g = cells(lines[o + 2]) if o is not None else []
+            g += [""] * (len(c) - len(g))
+            if o is not None and [self.clean(x, v) for x in g] == c:
+                out.append(lines[o + 2])
+            else:
+                out.append("| " + " | ".join((self.weave(x, y, v) if x else y).replace("\\|", "|").replace("|", "\\|") for x, y in zip(g, c)) + " |")
+        return "\n".join(lines[:2] + out)
 
     @staticmethod
     def ms(p):
@@ -446,19 +527,22 @@ class Lib:
             if m:
                 was, wt = m.group(4).strip(), (m.group(8) or "").strip()
                 nn, nt = self.weave(was, name, v), self.weave(wt, txt, v)
-                line = m.group(1) + "%s" + m.group(3) + nn + m.group(5) + m.group(6) + m.group(7) + (" — " + nt if nt else "")
-                out.append([m.group(2), r if (nn, nt) == (was, wt) else line, line, (self.clean(was, v), name)])
+                line = re.sub(r"^[ \t]*", "    " if it.get("sub") else "", m.group(1)) + "%s" + m.group(3) + nn + m.group(5) + (it["state"] if it.get("state") in STATE else m.group(6)) + m.group(7) + (" — " + nt if nt else "")
+                same = (nn, nt) == (was, wt) and bool(re.match(r"[ \t]{2,}", r)) == bool(it.get("sub")) and it.get("state") in (None, m.group(6).strip())
+                out.append([m.group(2), r if same else line, line, (self.clean(was, v), name)])
             else:
                 st = it.get("state") if it.get("state") in STATE else STATE[0]
-                out.append([None, None, "- (sec:: %s) " + name + " (state:: " + st + ")" + (" — " + txt if txt else ""), None])
+                out.append([None, None, ("    " if it.get("sub") else "") + "- (sec:: %s) " + name + " (state:: " + st + ")" + (" — " + txt if txt else ""), None])
         keep = [i for i in at if i in used]
-        moved = [int(it["i"]) for it in items if it.get("i") is not None] != keep or len(keep) != len(at) or len(items) != len(at)
-        num = all(n and re.fullmatch(r"\d+\.\d+", n) for n in nos)
+        lv = lambda n: bool(n) and n.count(".") > 1
+        moved = [bool(it.get("sub")) for it in items] != [lv(n) for n in nos] or [int(it["i"]) for it in items if it.get("i") is not None] != keep or len(keep) != len(at) or len(items) != len(at)
+        num = all(n and re.fullmatch(r"\d+(\.\d+){1,2}", n) for n in nos)
         if at and num:
             pre = nos[0].split(".")[0]
-        new, ren, head = [], {}, {}
+        new, ren, head, a, b = [], {}, {}, 0, 0
         for k, (no, same, line, nm) in enumerate(out):
-            n = no if line is None or not moved or not (pre and (num or not at)) else "%s.%d" % (pre, k + 1)
+            a, b = (a, b + 1) if items[k].get("sub") and a else (a + 1, 0)
+            n = no if line is None or not moved or not (pre and (num or not at)) else "%s.%d" % (pre, a) + (".%d" % b if b else "")
             if line is None or (n == no and same and "%s" not in same):
                 new.append(same)
             else:
@@ -485,7 +569,11 @@ class Lib:
     @staticmethod
     def renum(text, ren, head):
         """节号变了，同一篇笔记里的标题、表格第一列和“N 节”跟着变。返回 (新全文, {旧标题: 新标题})。"""
-        f, code, links = lambda m: m.group(1) + ren.get(m.group(2), m.group(2)), False, {}
+        def f(m):
+            x = m.group(2)
+            up = x.rsplit(".", 1)
+            return m.group(1) + (ren.get(x) or (ren.get(up[0], up[0]) + "." + up[1] if x.count(".") > 1 else x))
+        code, links = False, {}
         lines = text.split("\n")
         for i, x in enumerate(lines):
             if x.startswith("```"):
@@ -495,13 +583,13 @@ class Lib:
             h = re.match(r"(#{2,6}\s+)(.*?)\s*$", x)
             if h:
                 t = h.group(2)
-                n = head.get(t) or re.sub(r"^()(\d+\.\d+)(?=[\s.])", f, t)
+                n = head.get(t) or re.sub(r"^()(\d+\.\d+(?:\.\d+)?)(?=[\s.])", f, t)
                 if n != t:
                     links[t], lines[i] = n, h.group(1) + n
                 continue
-            x = re.sub(r"^(\|\s*)(\d+\.\d+)(?=[\s|.])", f, x)
-            x = re.sub(r"(\*\*)(\d+\.\d+)(?=[\s.])", f, x)
-            lines[i] = re.sub(r"(?<![\d.\-–])()(\d+\.\d+)(?= ?节)", f, x)
+            x = re.sub(r"^(\|\s*)(\d+\.\d+(?:\.\d+)?)(?=[\s|.])", f, x)
+            x = re.sub(r"(\*\*)(\d+\.\d+(?:\.\d+)?)(?=[\s.])", f, x)
+            lines[i] = re.sub(r"(?<![\d.\-–])()(\d+\.\d+(?:\.\d+)?)(?= ?节)", f, x)
         return "\n".join(lines), links
 
     def outline(self, base, q, keep):
@@ -539,6 +627,13 @@ class Lib:
                     d[1], lk = self.renum(d[1], ren, hd)
                     if lk:
                         heads[p.stem] = lk
+            if n.get("due") is not None:
+                t = one(n["due"])
+                if t:
+                    datetime.date.fromisoformat(t)
+                x = fline(d[1], "due")
+                if x:
+                    d[1] = d[1][:x[0]] + "due: " + t + ("\n" if x[2] is None else "") + d[1][x[1]:]
             for k in ("title", "stage"):
                 if n.get(k) is not None:
                     x, t = fline(d[1], k), one(n[k])
@@ -558,12 +653,55 @@ class Lib:
                     raise Missing("“%s”没有摘要，请在笔记中补充" % p.stem if not m else "本章摘要不能为空")
                 was = re.sub(r"^>\s?", "", m.group(2), flags=re.M).replace("\n", " ").strip()
                 d[1] = d[1][:m.start(2)] + "> " + self.weave(was, one(n["gist"]), v) + ("\n" if m.group(2).endswith("\n") else "") + d[1][m.end(2):]
+        if q.get("frame"):                                     # 先改框架里的表，再改别的，行号才对得上
+            f = get(frame)
+            for x in sorted(q["frame"], key=lambda x: -int(x["i"])):
+                now = min((b for b in self.blocks(f[1], v) if b["raw"] == x.get("raw")), key=lambda b: abs(b["i"] - int(x["i"])), default=None)
+                if not now:
+                    raise Missing("论文框架已更新，请重新打开后再保存")
+                new, lines = self.reblock(now, x["rows"], v), f[1].split("\n")
+                lines[now["i"]:now["j"]] = new.split("\n")
+                f[1] = "\n".join(lines)
+                if now.get("fix"):                                # 各章分工：题目和页数也写到那一章的属性里
+                    for r, was in zip(x["rows"], now["rows"]):
+                        nt = next((p for p in (base / "2_章节").glob("*/*.md") if p.stem == re.match(r"\[\[([^\]|\\]+)", cells(now["raw"].split("\n")[r["o"] + 2])[0]).group(1)), None)
+                        for c, h in enumerate(now["head"]):
+                            k = "pages" if "页" in h else "title" if "题目" in h else ""
+                            t = one(r["c"][c])
+                            if nt and k and t != now["rows"][r["o"]][c]:
+                                d = get(nt)
+                                y = fline(d[1], k)
+                                if y:
+                                    d[1] = d[1][:y[0]] + k + ": " + yaml(t) + ("\n" if y[2] is None else "") + d[1][y[1]:]
+        no = {c: n for n, c in self.nos(self.where(base)).items()} if q.get("link") else {}
         for k, t in (q.get("link") or {}).items():
             m = re.fullmatch(r"(\d+)-(\d+)", k)
             f, t = get(frame), one(t)
-            x = m and re.search(r"^(- \*\*第 %s 章 → 第 %s 章\*\*[：:]\s*)(.+)$" % m.groups(), f[1], re.M)
-            if not x or not t:
-                raise Missing("论文框架中没有这两章的衔接" if t else "章节衔接不能为空")
+            x = m and re.search(r"^(- \*\*第 %s 章 → 第 %s 章\*\*[：:]\s*)(.+)$" % tuple(no.get(int(y), y) for y in m.groups()), f[1], re.M)
+            if not t:
+                if x:
+                    raise Missing("章节衔接不能为空")
+                continue
+            if not x:                                          # 还没写过这两章的衔接，补一行
+                a, b = (no.get(int(y), int(y)) for y in m.groups())
+                lines = f[1].rstrip("\n").split("\n")
+                h = next((i for i, y in enumerate(lines) if re.match(r"##\s+章与章", y)), None)
+                if h is None:
+                    lines += ["", "## 章与章怎么接", ""]
+                    h = len(lines) - 2
+                i = at = h + 1
+                while i < len(lines) and not lines[i].startswith("#"):
+                    y = re.match(r"- \*\*第 (\d+) 章 →", lines[i])
+                    if y and int(y.group(1)) < a:
+                        at = i + 1
+                    i += 1
+                if at == h + 1 and at < len(lines) and not lines[at].strip():
+                    at += 1
+                lines.insert(at, "- **第 %d 章 → 第 %d 章**：%s" % (a, b, t))
+                if at + 1 < len(lines) and lines[at + 1].strip() and not lines[at + 1].startswith("- "):
+                    lines.insert(at + 1, "")
+                f[1] = "\n".join(lines) + "\n"
+                continue
             f[1] = f[1][:x.start(2)] + self.weave(x.group(2).strip(), t, v) + f[1][x.end(2):]
         if q.get("q") is not None:
             t, was = one(q["q"]), None

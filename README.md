@@ -2,7 +2,7 @@
 
 A local app that keeps a graduate student's or researcher's work in one place: papers and projects, the dissertation, tasks, milestones, literature, notes, daily logs and weekly reviews. It reads the files you already have and turns them into progress. The interface is in Chinese.
 
-Current version: 1.5.2 (2027-01-01). See [更新说明.md](更新说明.md) for changes.
+Current version: 1.6 (2027-01-01). See [更新说明.md](更新说明.md) for changes.
 
 ## Modules
 
@@ -10,7 +10,7 @@ Current version: 1.5.2 (2027-01-01). See [更新说明.md](更新说明.md) for 
 | --- | --- |
 | 首页 | Current paper, plan calendar, last 7 days, all boards |
 | 研究管理 | Papers and projects: goals, milestones, tasks, writing progress, files and code |
-| 专项工作 | The dissertation: editable chapters, plan, figures and key numbers, literature by chapter |
+| 专项工作 | The dissertation, in the same structure as its local note library: framework, chapters with up to three heading levels, plan, figures and key numbers, literature by chapter |
 | 讨论记录 | Meetings, supervisor comments and reviews, turned into tasks |
 | 文献管理 | Zotero library, reading status, tags synced with Zotero, what you gained from each paper |
 | 写作笔记, 资源收藏, 备忘录 | Writing material, Obsidian notes, resources, quick memos with free tags |

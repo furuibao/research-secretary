@@ -13,7 +13,7 @@ import base64, datetime, hashlib, html, json, mimetypes, os, queue, re, secrets,
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import ai, files, folders, library, repo, sync, taskicon, thesis, track
+import ai, files, folders, library, repo, shelf, sync, taskicon, thesis, track
 
 # ---------- 可以改的设置 ----------
 PORT = 8790                 # 被别的程序占用时会自动往后找
@@ -1306,14 +1306,40 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, THES.edit(thesis.folder(cfg), b.get("path"), b.get("i"), b.get("raw"), b.get("kind"), b.get("v"), DATA / "论文库备份"))
         elif path == "/api/toutline":                 # 章节的名称、内容、次序和增删；撤销的记号只留在内存里
             if b.get("undo"):
-                THES.unoutline(FIGU.pop(b["undo"], None) or fail("无法撤销，原笔记保存在 data\\论文库备份"))
+                u, m = FIGU.pop(b["undo"], None) or fail("无法撤销，原笔记保存在 data\\论文库备份")
+                if m:
+                    shelf.undo(m)
+                if u:
+                    THES.unoutline(u)
                 self.send(200, {})
             else:
-                u = THES.outline(thesis.folder(cfg), b, DATA / "论文库备份")
+                base, keep = thesis.folder(cfg), DATA / "论文库备份"
+                u, m = THES.outline(base, b, keep), None
+                if b.get("arrange"):                  # 章节改名、换次序、增删：文件夹、笔记名和链接一起改
+                    try:
+                        m = shelf.rename(base, b["arrange"], keep, [x["c"] for x in b.get("create") or []])
+                    except BaseException:
+                        THES.unoutline(u)
+                        raise
+                k = secrets.token_hex(8) if u or m else ""
+                if k:
+                    FIGU[k] = (u, m)
+                self.send(200, {"u": k, "n": len(u)})
+        elif path == "/api/tshelf":                   # 论文库的结构：检查、整理、撤销、新建
+            keep = DATA / "论文库备份"
+            if b.get("undo"):
+                shelf.undo(FIGU.pop(b["undo"], None) or fail("无法撤销，原笔记保存在 data\\论文库备份"))
+                self.send(200, {})
+            elif b.get("op") == "new":
+                self.send(200, {"path": shelf.create(b.get("parent") or "", b.get("name"), b.get("chs") or [], keep, b.get("q") or "")})
+            elif b.get("op") == "apply":
+                u = shelf.apply(thesis.folder(cfg), b.get("chs") or [], keep, b.get("q") or "", b.get("name") or "")
                 k = secrets.token_hex(8) if u else ""
                 if u:
                     FIGU[k] = u
-                self.send(200, {"u": k, "n": len(u)})
+                self.send(200, {"u": k, "zip": u["zip"] if u else ""})
+            else:
+                self.send(200, shelf.need(thesis.folder(cfg), b.get("chs") or []))
         elif path == "/api/track":                    # 论文内容变了：记一条，并更新它的大纲和 README
             d = DATA / "修改记录"
             if b.get("undo"):
@@ -1434,7 +1460,7 @@ def shortcut(folder, remove=False):
     print("好了")
 
 
-CODE = [APP / "ai.py", APP / "files.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "taskicon.py", APP / "thesis.py", APP / "track.py", APP / "server.py"]
+CODE = [APP / "ai.py", APP / "files.py", APP / "folders.py", APP / "sync.py", APP / "library.py", APP / "repo.py", APP / "shelf.py", APP / "taskicon.py", APP / "thesis.py", APP / "track.py", APP / "server.py"]
 
 
 def stamp():

@@ -1,0 +1,15 @@
+{
+  "alwaysUpdateLinks": true,
+  "newLinkFormat": "shortest",
+  "useMarkdownLinks": false,
+  "attachmentFolderPath": "7_系统/附件",
+  "newFileLocation": "folder",
+  "newFileFolderPath": "5_收集箱",
+  "showUnsupportedFiles": false,
+  "readableLineLength": true,
+  "propertiesInDocument": "visible",
+  "userIgnoreFilters": [
+    "6_存档/"
+  ],
+  "defaultViewMode": "preview"
+}
