@@ -83,8 +83,17 @@ async function readComments(){
 /* 研究日志：只在自己写或点“让 AI 写”时才有，不自动写 */
 const di=d=>{const x=by('diary',d);return x?.text?.trim()?x:null};
 const obDay=(d,t)=>/^\s*---\n/.test(t)?t.trim()+'\n':`---\ndate: ${d}\ntags:\n  - daily\n  - research\n---\n${t}\n`;
-/* 存到日志所属论文的文件夹 */
-const newDay=(d,t)=>dt.newNote('daily',d,t,{proj:dParse(t).fm.find(f=>f[0]==='project')?.[1]||'',papers:S.papers.map(p=>({name:pName(p),dirs:dirsOf(p),thesis:isTh(p)}))});
+/* 日志存到哪个文件夹由用户选，按论文记在 cfg.obd 里；没选过的先弹窗口，只给一个建议 */
+const obP=t=>dParse(t).fm.find(f=>f[0]==='project')?.[1]||'',obK=t=>{const n=obP(t);return S.papers.find(p=>nz(pName(p))===nz(n))?.id||nz(n)||'-'},obD=t=>cfg.obd?.[obK(t)];
+const newDay=(d,t,dir)=>dt.newNote('daily',d,t,{dir});let obS=null;
+async function obAsk(d){const t=obDay(d,di(d).text),b={proj:obP(t),papers:S.papers.map(p=>({name:pName(p),dirs:dirsOf(p),thesis:isTh(p)}))};try{const r=await dt.logDir(b);obS={d,t,k:obK(t),base:r.base,dir:obD(t)??r.dir}}catch(e){return toast(e.message)}
+ form=null;open=null;$('dh').textContent='保存到 Obsidian';$('db').innerHTML=`<div class="kv"><label>所属论文或项目<input value="${esc(b.proj||'未选择')}" readonly></label><div class="lpf"><span class="flb">保存位置</span><div class="lpw"><button type="button" class="lpb" id="obp">${ico('folder')}<span></span></button></div></div><div class="row end"><button type="button" class="go" id="obs">保存</button></div></div>`;obIn();if(!$('dlg').open)$('dlg').showModal()}
+const obIn=()=>{const e=$('obp');if(!e)return;const x=obS.dir||obS.base;e.lastElementChild.textContent=x;e.title=x},obAbs=()=>{const w=obS.base.includes('\\')?'\\':'/';return obS.base+(obS.dir?w+obS.dir.split('/').join(w):'')};
+document.addEventListener('click',async e=>{const b=e.target.closest?.('#obp,#obs'),s=obS;if(!b||!s||b.disabled)return;b.disabled=true;try{
+ if(b.id==='obp'){const has=VT.notes.some(n=>n.p.startsWith(s.dir+'/')),p=await pickRoot(has?obAbs():s.base,'选择日志文件夹');if(p&&obS===s){s.dir=(await dt.logDir({pick:p})).dir;obIn()}return}
+ const r=await newDay(s.d,s.t,s.dir);await setCfg({obd:{...cfg.obd,[s.k]:s.dir}});$('dlg').close();await loadLinks();draw();toast('已保存到 Obsidian：'+r.path)}catch(x){toast(x.message)}finally{b.disabled=false}});
+/* 打开了自动同步：选过文件夹的直接存，没选过的弹窗口 */
+async function obAuto(d){const t=obDay(d,di(d).text),f=obD(t);if(f==null)return obAsk(d);try{const r=await newDay(d,t,f);await loadLinks();toast('已保存，并同步到 Obsidian：'+r.path)}catch(e){toast(e.message)}}
 async function writeDiary(d){
  diarying=d;draw();try{const df=ls.get('msDiff',null),ch=df&&iso(new Date(df.at))===d?df.add.join('\n').slice(0,5000):'',v=days()[d]||{},own=di(d)?.edited?di(d).text.slice(0,8000):'',tp=dMerge(dParse(tplText()),null,d);tp.secs=dParse(tplText()).secs;
   const r=await sample(`你是${ME()}的科研助理，替他写 ${d} 的研究日志。只依据下面的记录，不编造；记录里看不出的思考和结论不要写。简体中文，平实具体。直接输出 Markdown，不加开场白，严格按这个模板的小节和项来写，名称一个字不改：
@@ -97,7 +106,7 @@ ${own?'【他自己已经写的日志，内容和说法都要保留，只补充�
 【当天完成的待办】\n${S.tasks.filter(t=>t.doneOn===d).map(t=>t.text).join('\n')||'没有标记'}
 【未完成待办，前几条】\n${col('tasks').filter(t=>!t.done).slice(0,8).map(t=>t.text).join('\n')}`,{use:'write'});
   r.text=dBuild(dMerge(dParse(tplText()),dParse(r.text.replace(/^\s*```(?:markdown|md)?\n([\s\S]*?)\n```\s*$/,'$1')),d))||r.text;
-  await doc('diary',d).set({text:r.text,at:Date.now(),...(by('diary',d)?.skip&&{skip:by('diary',d).skip}),...(own&&{edited:true})});if(cfg.ob&&VT.on)await newDay(d,obDay(d,r.text)).then(loadLinks).catch(()=>{})}finally{diarying=0;draw()}}
+  await doc('diary',d).set({text:r.text,at:Date.now(),...(by('diary',d)?.skip&&{skip:by('diary',d).skip}),...(own&&{edited:true})});if(cfg.ob&&VT.on&&!obNote(d))await obAuto(d)}finally{diarying=0;draw()}}
 function autoBrief(){
  if(scanned&&!scanning&&cfg.auto&&sample&&got.briefs&&last()?.id!==today())setTimeout(()=>brief(false),1500);
 }
@@ -910,7 +919,7 @@ function helpPage(){const T=[],h=hlp?md(hlp.replace(/^#\s.*\n/,'')).replace(/<h4
  return head('help','使用说明','<button data-hpo>打开这个文件</button>')+`<div class="hpw"><nav class="hpt" aria-label="目录">${T.map((t,i)=>`<button data-jump="hp-${i+1}">${t}</button>`).join('')}</nav><article class="card md hpx">${h}</article></div>`}
 
 /* ---------- 外框：左边的目录、左下角的菜单、右边的 AI ---------- */
-const VER='1.7.3',PGS=[...NAV.map(n=>n[0]),'set','help'];
+const VER='1.7.4',PGS=[...NAV.map(n=>n[0]),'set','help'];
 /* 目录里每个模块下面的分页，和页面顶上的分页是同一套 */
 const SUBN={study:[['papers','论文与项目'],['tasks','计划'],['marks','日历与时间线'],['ch','论文正文'],['files','文件与代码']],thes:[['sum','总览'],['frame','框架'],['ch','章节'],['doc','资料'],['plan','计划'],['box','收集箱']],meet:[['log','每次讨论'],['all','全部意见']],lit:[['lib','文献库'],['week','每周阅读'],['tag','标签与关键词'],['know','知识积累']],write:[['snip','写作素材'],['ob','Obsidian 笔记']],stat:[['num','总览'],['day','每日记录'],['week','每周复盘'],['rep','报告']]};
 const nvx=ls.get('nvx',{}),nvOn=k=>nvx[k]??k===page,subOf=k=>k==='thes'&&!(zCur()&&isTh(zCur()))?[]:SUBN[k]||[];
@@ -1688,7 +1697,7 @@ async function knowCh(c){if(!sample)return toast(NOAI);if(knowing!==null)return;
 
 /* ---------- 日志记录：diary/<日期> 是一篇日志，log 里 kind 为 me 的是随手记；Obsidian 里已有的日志只读显示 ---------- */
 const dg={d:today(),m:today().slice(0,7),e:false,c:'进展'},obT={},clock2=t=>{const d=new Date(t);return pad(d.getHours())+':'+pad(d.getMinutes())};
-const dayOf=n=>{const m=/^(\d{4})-?(\d\d)-?(\d\d)$/.exec(noteName(n.p));return m?m.slice(1).join('-'):''},obDays=()=>VT.daily?VT.notes.filter(n=>dayOf(n)&&(n.p.startsWith(VT.daily.dir)||n.p.split('/').slice(0,-1).some(x=>/日志|日记|daily|journal|^logs?$/i.test(x)))):[],obNote=d=>obDays().find(n=>dayOf(n)===d);
+const dayOf=n=>{const m=/^(\d{4})-?(\d\d)-?(\d\d)$/.exec(noteName(n.p));return m?m.slice(1).join('-'):''},obDays=()=>VT.daily?VT.notes.filter(n=>dayOf(n)&&(n.p.startsWith(VT.daily.dir)||Object.values(cfg.obd||{}).includes(n.p.split('/').slice(0,-1).join('/'))||n.p.split('/').slice(0,-1).some(x=>/日志|日记|daily|journal|^logs?$/i.test(x)))):[],obNote=d=>obDays().find(n=>dayOf(n)===d);
 const dayHas=()=>new Set([...S.diary.filter(x=>x.text?.trim()).map(x=>x.id),...obDays().map(dayOf)]);
 const dgLead=d=>{const x=di(d);if(!x)return'在 Obsidian 中';const l=dVis(x.text).split('\n').map(t=>t.replace(/^\s*(?:[-*+]\s+)?(?:\[[ xX]\]\s*)?/,'').replace(/[*`]/g,'').trim()).find(t=>t&&!/^(#|>|---)/.test(t));return(l||'').slice(0,60)};
 async function readOb(){const o=page==='diary'&&obNote(dg.d);if(!o||obT[o.p]?.t===o.t)return;let x;try{x=(await dt.note(o.p)).text}catch(e){x=e.message}obT[o.p]={t:o.t,x:dVis(x)};if(page==='diary')draw()}
@@ -1773,12 +1782,12 @@ function tplDlg(){form=null;open=null;const n=tplPick();$('dh').textContent='日
 async function tplSet(v){const n={...strip(cfg),...v};if(!await save(()=>doc('meta','cfg').set(n)))return;cfg=n;if(!dgm?.on)dgm=null;else{await keepDay();dgm=null}$('dlg').close();document.activeElement?.blur?.();draw();toast('模板已更新')}
 async function dayBtn(id,b2){const d=dg.d,x=by('diary',d);
  if(id==='dge'){dg.e=true;dgm=null;dModel(d).on=true;return draw()}
- if(id==='dgok'){if(dgm&&!dg.raw&&!di(d))dgm.dirty=true;await keepDay();dg.e=dg.raw=false;dgm=null;document.activeElement?.blur?.();draw();if(!di(d))return toast('内容为空，未保存');if(cfg.ob&&VT.on&&!obNote(d))try{const r=await newDay(d,obDay(d,di(d).text));await loadLinks();toast('已保存，并同步到 Obsidian：'+r.path)}catch(e){toast(e.message)}return}
+ if(id==='dgok'){if(dgm&&!dg.raw&&!di(d))dgm.dirty=true;await keepDay();dg.e=dg.raw=false;dgm=null;document.activeElement?.blur?.();draw();if(!di(d))return toast('内容为空，未保存');if(cfg.ob&&VT.on&&!obNote(d))return obAuto(d);return}
  if(id==='dgr'){await keepDay();if(!dg.raw){const t=di(d)?.text||dBuild(dModel(d));if(!di(d)&&t)await upsert('diary',d,{text:t,edited:true})}dg.raw=!dg.raw;dg.e=true;dgm=null;document.activeElement?.blur?.();if(!dg.raw)dModel(d).on=true;return draw()}
  if(id==='dgt0')return tplDlg();
  if(id==='dgw'){if(diarying)return;await keepDay();const old=by('diary',d);dg.e=dg.raw=false;dgm=null;document.activeElement?.blur?.();try{await writeDiary(d);toast('日志已生成',old&&(()=>doc('diary',d).set(strip(old))))}catch(e){toast(errText(e))}return}
  if(id==='dgc')return navigator.clipboard.writeText(x.text).then(()=>toast('已复制')).catch(()=>toast('复制失败，请点击“修改”后手动复制'));
- if(id==='dgo'){try{const r=await newDay(d,obDay(d,x.text));toast('已保存到 Obsidian：'+r.path);await loadLinks()}catch(e){toast(e.message)}return}
+ if(id==='dgo')return obAsk(d);
  if(id==='dgd'){dgm=null;return del('diary',d)}}
 
 /* ---------- 讨论记录：meets 是一次讨论，notes 是其中的一条意见；ref 写明针对谁，如 papers/p2、sections/s4-1、tasks/t3 ---------- */

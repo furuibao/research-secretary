@@ -690,14 +690,30 @@ def log_dir(base, notes, proj, papers):
     return (d["dir"], d["dash"]) if d else (word, last["dash"]) if taken else (last["dir"], last["dash"])
 
 
-def new_note(vault, base, kind, name, text, proj="", papers=()):
+def log_pick(base, path):
+    """用户选的文件夹，换成库里的相对路径。库本身是空字符串。"""
+    b, p = base.resolve(), Path(str(path)).resolve()
+    if p != b and b not in p.parents:
+        raise Missing("请选择 Obsidian 库里的文件夹")
+    rel = "" if p == b else p.relative_to(b).as_posix()
+    if any(x[:1] == "." for x in rel.split("/")):
+        raise Missing("不能选择隐藏文件夹")
+    return rel
+
+
+def log_where(vault, base, proj, papers):
+    notes = vault.index(base)["notes"]
+    return {"dir": log_dir(base, notes, proj, papers)[0], "base": str(base)}
+
+
+def new_note(vault, base, kind, name, text, folder=None, proj="", papers=()):
     """只新建。同名的已经有了就停下，绝不覆盖。"""
     notes = vault.index(base)
     if kind == "daily":
         if not re.fullmatch(r"\d{4}-\d\d-\d\d", name):
             raise Missing("日期不对")
-        folder, dash = log_dir(base, notes["notes"], proj, papers)
-        rel = folder + "/" + (name if dash else name.replace("-", ""))
+        auto, dash = log_dir(base, notes["notes"], proj, papers)
+        rel = (auto if folder is None else str(folder)) + "/" + (name if dash else name.replace("-", ""))
     else:
         c = {}
         for o in notes["notes"]:
