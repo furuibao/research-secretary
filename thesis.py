@@ -2,7 +2,7 @@
 """博士论文库：一个 Obsidian 文件夹，章节、图表、数字、节点和任务都写在笔记里。
 这里把它读成一份清单。只有你在应用里改了东西（进度、数字、图、笔记），才改对应的那一处，
 改之前先把原来的笔记或图片存一份到 data/论文库备份。"""
-import datetime, hashlib, json, os, re, shutil, threading
+import datetime, difflib, hashlib, json, os, re, shutil, threading
 from pathlib import Path
 
 from library import Missing, inside, launch, read_note
@@ -18,6 +18,8 @@ PIC = (".png", ".jpg", ".jpeg", ".webp")
 TOC = "1_框架/论文目录.md"
 GROUP = {"1_框架": "框架", "2_章节": "章节", "3_资料": "资料", "4_计划": "计划", "5_收集箱": "收集箱", "6_存档": "存档"}
 KV = re.compile(r"\((\w+)::\s*([^()]*(?:\([^()]*\)[^()]*)*)\)")
+SEC = re.compile(r"^([ \t]*[-*][ \t]+\(sec::[ \t]*)([^)]*?)([ \t]*\)[ \t]*)(.*?)([ \t]*\(state::[ \t]*)([^)]*?)([ \t]*\))(?:[ \t]*—[ \t]*(.*?))?[ \t]*$")
+MARK = re.compile(r"`=\s*\[\[[^\]]+\]\]\.\w+`|!?\[\[[^\]]*\]\]|\[[^\]]*\]\((?:https?|obsidian)[^)]*\)|\*\*.+?\*\*|__.+?__|`[^`]*`")
 TASK = re.compile(r"^[ \t]*[-*][ \t]+\[([ xX])\][ \t]+(\S.*)$")
 
 
@@ -110,6 +112,46 @@ def save_note(base, rel, text, sig, keep):
     return dict(raw_note(base, rel), old=was["text"])
 
 
+def one(s):
+    """写进一行里的字：去掉换行；连续冒号会被 Obsidian 当成登记的值，换成全角。"""
+    return re.sub(r"\s+", " ", str(s or "")).strip().replace("::", "：：")
+
+
+def yaml(t):
+    return json.dumps(t, ensure_ascii=False) if re.search(r"^[\[{>|*&!%#`@'\"\-?]|: |:$| #", t) else t
+
+
+def body_of(p):
+    """(换行统一后的全文, 写回去用的函数)"""
+    b = p.read_bytes()
+    try:
+        s = b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise Missing("“%s”非 UTF-8 编码，未作修改" % p.stem)
+    bom, crlf = b.startswith(b"\xef\xbb\xbf"), "\r\n" in s
+    return s.replace("\r\n", "\n"), lambda t: (b"\xef\xbb\xbf" if bom else b"") + (t.replace("\n", "\r\n") if crlf else t).encode("utf-8")
+
+
+def page(p, text, keep, who="科研管理系统"):
+    """整份写过来的一页（研究大纲）。别人写的同名文件不动；在别处改过的，盖掉之前先备份。"""
+    text = str(text).replace("\r\n", "\n").strip() + "\n"
+    h = lambda x: hashlib.md5(x.encode("utf-8")).hexdigest()
+    if not p.parent.is_dir():
+        raise Missing("本地文件夹不存在")
+    if p.is_file():
+        fm, body = front(p.read_bytes().decode("utf-8-sig", "replace").replace("\r\n", "\n"))
+        if fm.get("source") != who:
+            raise Missing("文件夹中已有同名的“%s”" % p.name)
+        if body == text:
+            return []
+        if fm.get("sig") != h(body):
+            stash(keep, p)
+    was = p.read_bytes() if p.is_file() else None
+    b = ("---\nsource: %s\nsig: %s\n---\n%s" % (who, h(text), text)).encode("utf-8")
+    put(p, b)
+    return [(p, was, hashlib.md5(b).hexdigest())]
+
+
 def raw_val(line, kind):
     """改之前的值，撤销时用。"""
     if kind == "done":
@@ -187,7 +229,7 @@ class Lib:
                     docs.append({"p": rel, "n": part[-1][:-3], "g": GROUP.get(part[0], "首页"), "t": t})
                 continue
             fm, body = front(s)
-            c = int(fm["chapter"]) if re.fullmatch(r"\d", fm.get("chapter", "")) else None
+            c = int(fm["chapter"]) if re.fullmatch(r"\d{1,2}", fm.get("chapter", "")) else None
             typ = fm.get("type", "")
             docs.append({"p": rel, "n": part[-1][:-3], "g": "文献" if rel.startswith("3_资料/文献") else GROUP.get(part[0], ""), "t": t, "c": c, "s": fm.get("title", "") if typ != "章" else ""})
             if rel.startswith("3_资料/文献"):
@@ -347,6 +389,249 @@ class Lib:
             lines[i] = new
             put(p, "\n".join(lines).encode("utf-8"))
             return {"raw": new.lstrip("\ufeff").rstrip("\r"), "old": back}
+
+    # ---------- 章节内容：在应用里改了名称、内容、次序、增删小节，写回对应的笔记 ----------
+    def weave(self, raw, new, v):
+        """把改过的字写回原文。没动到的引用、双链和加粗保持原样。"""
+        m = re.fullmatch(r"\*\*([^*]+)\*\*", raw)
+        if m:
+            return "**%s**" % self.weave(m.group(1), new, v)
+        old, keep, at = "", [], 0
+        for m in MARK.finditer(raw):
+            old += raw[at:m.start()]
+            c = self.clean(m.group(0), v)
+            keep.append((len(old), len(old) + len(c), m.group(0)))
+            old, at = old + c, m.end()
+        old += raw[at:]
+        if old == new:
+            return raw
+        out, pos = [], 0
+        for a, b, n in difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks():
+            for x, y, r in keep:
+                if a <= x and y <= a + n and y > x:
+                    out += [new[pos:b + x - a], r]
+                    pos = b + y - a
+        return "".join(out) + new[pos:]
+
+    def secs(self, text, items, v, pre=""):
+        """按 items 的次序重写登记小节的那几行，返回 (新全文, {旧节号: 新节号}, {旧标题: 新标题})。"""
+        lines, at, code = text.split("\n"), [], False
+        for i, x in enumerate(lines):
+            if x.startswith("```"):
+                code = not code
+            elif not code and re.match(r"[ \t]*[-*][ \t]+\(sec::", x):
+                at.append(i)
+        old = [SEC.match(lines[i]) for i in at]
+        nos = [m and m.group(2) for m in old]
+        used, out = set(), []
+        for it in items:
+            name, txt = one(it.get("name")).replace("—", "－"), one(it.get("text"))
+            if not name:
+                raise Missing("小节名称不能为空")
+            i, r = it.get("i"), None
+            if i is not None:
+                i = int(i)
+                if i not in at or i in used or lines[i] != it.get("raw"):
+                    raise Missing("论文库内容已更新，请重新打开后再保存")
+                used.add(i)
+                r = lines[i]
+            elif it.get("raw"):
+                r = str(it["raw"]).split("\n")[0]                    # 从别的章移过来的，保留原来的写法
+            m = r and SEC.match(r)
+            if r and not m:
+                if i is not None and it.get("keep"):
+                    out.append([None, r, None, None])
+                    continue
+                raise Missing("“%s”这一行的格式无法识别，请在笔记中修改" % name)
+            if m:
+                was, wt = m.group(4).strip(), (m.group(8) or "").strip()
+                nn, nt = self.weave(was, name, v), self.weave(wt, txt, v)
+                line = m.group(1) + "%s" + m.group(3) + nn + m.group(5) + m.group(6) + m.group(7) + (" — " + nt if nt else "")
+                out.append([m.group(2), r if (nn, nt) == (was, wt) else line, line, (self.clean(was, v), name)])
+            else:
+                st = it.get("state") if it.get("state") in STATE else STATE[0]
+                out.append([None, None, "- (sec:: %s) " + name + " (state:: " + st + ")" + (" — " + txt if txt else ""), None])
+        keep = [i for i in at if i in used]
+        moved = [int(it["i"]) for it in items if it.get("i") is not None] != keep or len(keep) != len(at) or len(items) != len(at)
+        num = all(n and re.fullmatch(r"\d+\.\d+", n) for n in nos)
+        if at and num:
+            pre = nos[0].split(".")[0]
+        new, ren, head = [], {}, {}
+        for k, (no, same, line, nm) in enumerate(out):
+            n = no if line is None or not moved or not (pre and (num or not at)) else "%s.%d" % (pre, k + 1)
+            if line is None or (n == no and same and "%s" not in same):
+                new.append(same)
+            else:
+                new.append(line.replace("%s", n or "", 1))
+            if nm and no and items[k].get("i") is not None:
+                if n != no:
+                    ren[no] = n
+                if nm[0] != nm[1]:
+                    head["%s %s" % (no, nm[0])] = "%s %s" % (n, nm[1])
+        if at:
+            for j, i in enumerate(at):
+                lines[i] = new[j] if j < len(new) else None
+            if len(new) > len(at):
+                lines[at[-1]] = "\n".join([lines[at[-1]]] + new[len(at):])
+        elif new:
+            i = next((i for i, x in enumerate(lines) if re.match(r"##\s+本章小节", x)), None)
+            if i is None:
+                lines += ["", "## 本章小节", ""] + new
+            else:
+                j = next((j for j in range(i + 1, len(lines)) if re.match(r"#{1,2}\s", lines[j])), len(lines))
+                lines[j:j] = new + [""]
+        return "\n".join(x for x in lines if x is not None), ren, head
+
+    @staticmethod
+    def renum(text, ren, head):
+        """节号变了，同一篇笔记里的标题、表格第一列和“N 节”跟着变。返回 (新全文, {旧标题: 新标题})。"""
+        f, code, links = lambda m: m.group(1) + ren.get(m.group(2), m.group(2)), False, {}
+        lines = text.split("\n")
+        for i, x in enumerate(lines):
+            if x.startswith("```"):
+                code = not code
+            if code or re.match(r"[ \t]*[-*][ \t]+\(sec::", x):
+                continue
+            h = re.match(r"(#{2,6}\s+)(.*?)\s*$", x)
+            if h:
+                t = h.group(2)
+                n = head.get(t) or re.sub(r"^()(\d+\.\d+)(?=[\s.])", f, t)
+                if n != t:
+                    links[t], lines[i] = n, h.group(1) + n
+                continue
+            x = re.sub(r"^(\|\s*)(\d+\.\d+)(?=[\s|.])", f, x)
+            x = re.sub(r"(\*\*)(\d+\.\d+)(?=[\s.])", f, x)
+            lines[i] = re.sub(r"(?<![\d.\-–])()(\d+\.\d+)(?= ?节)", f, x)
+        return "\n".join(lines), links
+
+    def outline(self, base, q, keep):
+        """一次保存里的全部改动：先全部核对、算好，再写；中途写不进去就全部退回。返回撤销用的记号。"""
+        with self.lock:
+            return self._outline(base, q, keep)
+
+    def _outline(self, base, q, keep):
+        base = base.resolve()                        # 同一篇笔记只用一种写法的路径，免得读成两份
+        if not (base / "2_章节").is_dir():
+            raise Missing("未找到学位论文库：%s" % base)
+        self.lock.release()                          # files() 自己会上锁
+        try:
+            v = self.values(self.files(base))
+        finally:
+            self.lock.acquire()
+        doc = {}
+
+        def get(p):
+            if p not in doc:
+                if p.suffix.lower() != ".md" or not p.is_file():
+                    raise Missing("笔记已移动或重命名：%s" % p.stem)
+                t, back = body_of(p)
+                doc[p] = [t, t, back]
+            return doc[p]
+        frame, heads = base / "1_框架" / "论文框架.md", {}
+        for n in q.get("notes") or []:
+            p = inside(base, n.get("p"))
+            if not p.relative_to(base).as_posix().startswith("2_章节/"):
+                raise Missing("只能修改章节笔记")
+            d = get(p)
+            if n.get("secs") is not None:
+                d[1], ren, hd = self.secs(d[1], n["secs"], v)
+                if ren or hd:
+                    d[1], lk = self.renum(d[1], ren, hd)
+                    if lk:
+                        heads[p.stem] = lk
+            for k in ("title", "stage"):
+                if n.get(k) is not None:
+                    x, t = fline(d[1], k), one(n[k])
+                    if not t:
+                        raise Missing("题目不能为空")
+                    if not x:
+                        raise Missing("“%s”缺少属性，请在笔记中补充" % p.stem)
+                    was = (x[2] or "").strip().strip("\"'")
+                    y = yaml(t)
+                    d[1] = d[1][:x[0]] + k + ": " + y + ("\n" if x[2] is None else "") + d[1][x[1]:]
+                    if k == "title" and frame.is_file():             # 框架里“各章分工”那张表的题目
+                        f = get(frame)
+                        f[1] = re.sub(r"^(\|\s*\[\[%s(?:\\?\|[^\]]*)?\]\]\s*\|\s*)%s(?=\s*\|)" % (re.escape(p.stem), re.escape(was)), lambda m: m.group(1) + t.replace("|", "\\|"), f[1], flags=re.M)
+            if n.get("gist") is not None:
+                m = re.search(r"^(> \[!abstract\][^\n]*\n)((?:>.*(?:\n|$))+)", d[1], re.M)
+                if not m or not one(n["gist"]):
+                    raise Missing("“%s”没有摘要，请在笔记中补充" % p.stem if not m else "本章摘要不能为空")
+                was = re.sub(r"^>\s?", "", m.group(2), flags=re.M).replace("\n", " ").strip()
+                d[1] = d[1][:m.start(2)] + "> " + self.weave(was, one(n["gist"]), v) + ("\n" if m.group(2).endswith("\n") else "") + d[1][m.end(2):]
+        for k, t in (q.get("link") or {}).items():
+            m = re.fullmatch(r"(\d+)-(\d+)", k)
+            f, t = get(frame), one(t)
+            x = m and re.search(r"^(- \*\*第 %s 章 → 第 %s 章\*\*[：:]\s*)(.+)$" % m.groups(), f[1], re.M)
+            if not x or not t:
+                raise Missing("论文框架中没有这两章的衔接" if t else "章节衔接不能为空")
+            f[1] = f[1][:x.start(2)] + self.weave(x.group(2).strip(), t, v) + f[1][x.end(2):]
+        if q.get("q") is not None:
+            t, was = one(q["q"]), None
+            for p in (frame, base / "首页.md"):
+                if p != frame and not p.is_file():
+                    continue
+                f = get(p)
+                x = re.search(r"(\[!abstract\] 总问题\n>[ \t]?)([^\n]+)", f[1])
+                if not t or not x and p == frame:
+                    raise Missing("总问题不能为空" if not t else "论文框架中没有总问题")
+                if x and (p == frame or self.clean(x.group(2), v) == was):
+                    was = self.clean(x.group(2), v)
+                    f[1] = f[1][:x.start(2)] + self.weave(x.group(2).strip(), t, v) + f[1][x.end(2):]
+        for stem, lk in heads.items():                 # 别的笔记里指向这些标题的链接
+            pat = re.compile(r"(\[\[%s#)(%s)(?=[\]|#\\])" % (re.escape(stem), "|".join(re.escape(h) for h in sorted(lk, key=len, reverse=True))))
+            for top, dirs, names in os.walk(base):
+                dirs[:] = [x for x in dirs if x[0] != "." and x != "6_存档"]
+                for p in (Path(top) / x for x in names if x.lower().endswith(".md") and x != "论文目录.md"):
+                    if p in doc or "[[%s#" % stem in p.read_text("utf-8", "replace"):
+                        d = get(p)
+                        d[1] = pat.sub(lambda m: m.group(1) + lk[m.group(2)], d[1])
+        new = []
+        for n in q.get("create") or []:
+            name = re.sub(r'[\\/:*?"<>|#^\[\]]+', " ", one(n.get("name"))).strip(" .")[:60]
+            if not name:
+                raise Missing("章节名称不能为空")
+            no, c = int(n["no"]), int(n["c"])
+            stem = name if any(x.name.startswith("第%d章" % no) for x in (base / "2_章节").iterdir()) else "第%d章 %s" % (no, name)
+            p = base / "2_章节" / stem / (stem + ".md")
+            if p.exists():
+                raise Missing("论文库已有同名章节：%s" % stem)
+            t = "---\ntype: 章\nchapter: %d\ntitle: %s\nstage: 未开始\npages: \ndue: \n---\n# 第 %d 章 %s\n\n> [!abstract] 定位\n> %s\n\n## 本章小节\n\n```dataviewjs\nawait dv.view(\"7_系统/看板\", {看: \"小节\", 章: %d})\n```\n" % (c, yaml(name), no, name, one(n.get("q")) or "待补充", c)
+            new.append((p, self.secs(t, n.get("secs") or [], v, str(no))[0].rstrip() + "\n"))
+        todo = [(p, d[2](d[1])) for p, d in doc.items() if d[0] != d[1]] + [(p, t.encode("utf-8")) for p, t in new]
+        und = []
+        try:
+            for p, b in todo:
+                was = p.read_bytes() if p.exists() else None
+                if was is not None:
+                    stash(keep, p)
+                p.parent.mkdir(exist_ok=True)
+                put(p, b)
+                und.append((p, was, hashlib.md5(b).hexdigest()))
+        except BaseException:
+            self.back(und)
+            raise
+        return und
+
+    @staticmethod
+    def back(und):
+        for p, was, _ in reversed(und):
+            if was is not None:
+                put(p, was)
+            else:
+                p.unlink()
+                if p.parent.parent.name == "2_章节":              # 只去掉新增章节时一起建的空文件夹
+                    try:
+                        p.parent.rmdir()
+                    except OSError:
+                        pass
+
+    def unoutline(self, und):
+        """撤销：这几篇在保存以后都没再变过，才一起放回去。"""
+        with self.lock:
+            for p, _, h in und:
+                if not p.is_file() or hashlib.md5(p.read_bytes()).hexdigest() != h:
+                    raise Missing("“%s”已再次修改，论文库未撤销" % p.stem)
+            self.back(und)
 
     def lit(self, base, kind, items, log):
         """改文献笔记的一项属性，可以一次改多篇：阅读状态、章节、是否核心。先全部核对再写，改动前后都记在一个文件里。"""

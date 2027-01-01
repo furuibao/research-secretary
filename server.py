@@ -152,6 +152,22 @@ class Store:
                 self.tell(p, d)
             self.tell("event/sync", len(changed))
 
+    def batch(self, items):
+        """一次保存里的几条一起写，要么全写进去，要么都不写。None 表示删除。"""
+        ch = {str(p): d for p, d in items}
+        if not all(re.fullmatch(r"[\w-]+/[\w.-]+", p) and (d is None or isinstance(d, dict)) for p, d in ch.items()):
+            raise Problem("编号不对", "invalid_argument")
+        with self.lock:
+            self.backup()
+            new = {k: v for k, v in {**self.docs, **ch}.items() if v is not None}
+            for p in ch:
+                self.sync.touch(p)
+            self._write(DB_FILE, new)
+            self.docs = new
+            for p, d in ch.items():
+                self.tell(p, d)
+        return {}
+
     def change(self, op, path, data=None):
         if not re.fullmatch(r"[\w-]+/[\w.-]+", path or ""):
             raise Problem("编号不对", "invalid_argument")
@@ -1213,7 +1229,7 @@ class Handler(BaseHTTPRequestHandler):
         st = self.server.store
         cfg = st.cfg()
         if path == "/api/db":
-            self.send(200, st.change(b.get("op"), b.get("path"), b.get("data")))
+            self.send(200, st.batch(b.get("items") or []) if b.get("op") == "batch" else st.change(b.get("op"), b.get("path"), b.get("data")))
         elif path == "/api/open":
             open_path(self.file(cfg, b), str(b.get("how") or ""))
             self.send(200, {})
@@ -1286,6 +1302,22 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, {"u": k})
         elif path == "/api/tedit":                    # 在应用里改了进度、数字、图的状态
             self.send(200, THES.edit(thesis.folder(cfg), b.get("path"), b.get("i"), b.get("raw"), b.get("kind"), b.get("v"), DATA / "论文库备份"))
+        elif path == "/api/toutline":                 # 章节的名称、内容、次序和增删；撤销的记号只留在内存里
+            if b.get("undo"):
+                THES.unoutline(FIGU.pop(b["undo"], None) or fail("无法撤销，原笔记保存在 data\\论文库备份"))
+                self.send(200, {})
+            else:
+                u = THES.outline(thesis.folder(cfg), b, DATA / "论文库备份")
+                k = secrets.token_hex(8) if u else ""
+                if u:
+                    FIGU[k] = u
+                self.send(200, {"u": k, "n": len(u)})
+        elif path == "/api/poutline":                 # 一篇论文的研究内容，写到它自己的本地文件夹
+            u = thesis.page(inside(cfg["root"], b.get("dir")) / "研究大纲.md", b.get("text"), DATA / "文件备份")
+            k = secrets.token_hex(8) if u and b.get("keep") else ""
+            if k:
+                FIGU[k] = u
+            self.send(200, {"u": k})
         elif path == "/api/tlit":                     # 文献笔记的阅读状态、章节、核心
             self.send(200, THES.lit(thesis.folder(cfg), b.get("k"), b.get("l"), DATA / "文献修改记录.jsonl"))
         elif path == "/api/ttoc":                     # 章节目录整份写到论文库
