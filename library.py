@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Zotero 文献库、PDF 批注、Obsidian 笔记。对三者都只读。例外有三处，都要用户动手才会动：new_note() 只新建笔记，zotero_import() 请 Zotero 自己导入，ZoteroTags 请 Zotero 自己改标签。"""
-import datetime, html, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, urllib.error, urllib.parse, urllib.request, zlib
+import datetime, hashlib, html, json, os, re, secrets, shutil, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 from pathlib import Path
 
 import mac
@@ -730,6 +730,18 @@ def new_note(vault, base, kind, name, text, folder=None, proj="", papers=()):
     except FileExistsError:
         raise Missing("Obsidian 中已存在 %s，未作修改" % rel)
     return rel
+
+
+def drop_note(base, rel, sig, keep):
+    """撤销刚新建的日志：内容和新建时一样才移走，原文在备份里留一份。"""
+    p = inside(base, rel)
+    if p.suffix.lower() != ".md" or not p.is_file():
+        return
+    if hashlib.md5(p.read_bytes()).hexdigest() != sig:
+        raise Missing("日志已在别处修改，未删除")
+    keep.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(p, keep / (time.strftime("%Y%m%d_%H%M%S_") + p.name))
+    p.unlink()
 
 
 # ---------- 给 Claude 用的只读工具 ----------

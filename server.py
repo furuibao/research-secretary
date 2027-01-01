@@ -1394,6 +1394,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, {"dir": library.log_pick(base, b["pick"]), "base": str(base)} if b.get("pick") else library.log_where(VAULT, base, str(b.get("proj") or ""), b.get("papers") or []))
         elif path == "/api/newnote":
             self.send(200, {"path": library.new_note(VAULT, library.vault_dir(cfg), b.get("kind"), str(b.get("name") or ""), str(b.get("text") or ""), b.get("dir"), str(b.get("proj") or ""), b.get("papers") or [])})
+        elif path == "/api/delnote":                  # 撤销一句话记录时，移走它刚新建的那篇
+            library.drop_note(library.vault_dir(cfg), str(b.get("path") or ""), b.get("sig"), DATA / "Obsidian备份")
+            self.send(200, {})
         elif path == "/api/data":
             start(DATA)
             self.send(200, {})
