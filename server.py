@@ -480,6 +480,18 @@ def fail(m):
     raise Problem(m)
 
 
+def ch_dirs(cfg, docs):
+    """{章的编号: 对应论文的本地文件夹}，论文库的结果图从这里读。"""
+    o = {}
+    for k, d in docs.items():
+        if k.startswith("papers/") and re.fullmatch(r"\d{1,3}", str(d.get("ch") or "")) and isinstance(d.get("dirs"), list) and d["dirs"]:
+            try:
+                o.setdefault(int(d["ch"]), inside(cfg["root"], d["dirs"][0]))
+            except Problem:
+                pass
+    return o
+
+
 def up_file(i):
     if not re.fullmatch(r"[0-9a-f]{16}\.[a-z0-9]{1,8}", str(i or "")) or not (UP / i).is_file():
         raise Problem("本机无此文件", "nofile")
@@ -1164,13 +1176,13 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/note":
             self.send(200, {"text": library.read_note(library.vault_dir(cfg), q.get("path"))})
         elif path == "/api/thesis":
-            self.send(200, THES.index(thesis.folder(cfg)))
+            self.send(200, THES.index(thesis.folder(cfg), ch_dirs(cfg, st.docs)))
         elif path == "/api/tracklog":
             self.send(200, track.read(DATA / "修改记录", q.get("id"), int(q.get("skip") or 0)))
         elif path == "/api/tnote":
             self.send(200, {"text": THES.note(thesis.folder(cfg), q.get("path"))})
         elif path == "/api/tpic":
-            f = THES.fresh(thesis.folder(cfg), int(q["c"]), q.get("id")) if q.get("id") else THES.pic(thesis.folder(cfg), q.get("f"))
+            f = THES.seen(thesis.folder(cfg), int(q["c"]), q["src"], ch_dirs(cfg, st.docs)) if q.get("src") else THES.fresh(thesis.folder(cfg), int(q["c"]), q.get("id")) if q.get("id") else THES.pic(thesis.folder(cfg), q.get("f"))
             self.send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "image/png")
         elif path == "/api/rawnote":                  # 在应用里改笔记之前，读原文
             self.send(200, thesis.raw_note(thesis.folder(cfg) if q.get("w") == "t" else library.vault_dir(cfg), q.get("path")))
@@ -1320,7 +1332,7 @@ class Handler(BaseHTTPRequestHandler):
                 THES.unswap(base, FIGU.pop(b["undo"], None) or fail("无法撤销，原图保存在 data\\论文库备份"), keep)
                 self.send(200, {})
             else:
-                u = THES.swap(base, b.get("c"), b.get("id"), up_file(b["up"]) if b.get("up") else None, keep)
+                u = THES.addpic(base, b.get("c"), b["add"], up_file(b.get("up"))) if b.get("add") else THES.swap(base, b.get("c"), b.get("id"), up_file(b["up"]) if b.get("up") else None, keep)
                 k = secrets.token_hex(8)
                 FIGU[k] = u
                 self.send(200, {"u": k})

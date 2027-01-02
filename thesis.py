@@ -15,6 +15,7 @@ CHK = ["已核", "待核", "待结果"]
 READ = ["未读", "在读", "已读"]
 LIT = "3_资料/文献/"
 PIC = (".png", ".jpg", ".jpeg", ".webp")
+FDIR = ("figures", "figs", "figure", "结果图", "图")       # 论文的本地文件夹里放图的那一层
 TOC = "1_框架/论文目录.md"
 GROUP = {"1_框架": "框架", "2_章节": "章节", "3_资料": "资料", "4_计划": "计划", "5_收集箱": "收集箱", "6_存档": "存档"}
 KV = re.compile(r"\((\w+)::\s*([^()]*(?:\([^()]*\)[^()]*)*)\)")
@@ -69,6 +70,11 @@ def stash(keep, p):
     for x in old[:-200 if p.suffix.lower() == ".md" else -100]:
         x.unlink()
     return f
+
+
+def real(b, e):
+    if e not in PIC or not (b[:8] == b"\x89PNG\r\n\x1a\n" or b[:3] == b"\xff\xd8\xff" or b[:4] == b"RIFF" and b[8:12] == b"WEBP"):
+        raise Missing("仅支持 PNG、JPG、WebP 图片")
 
 
 def put(p, b):
@@ -172,7 +178,7 @@ def raw_val(line, kind):
 
 class Lib:
     def __init__(self):
-        self.mem, self.lock, self.pics, self.same = {}, threading.Lock(), {}, {}
+        self.mem, self.lock, self.pics, self.same, self.found = {}, threading.Lock(), {}, {}, {}
 
     # ---------- 把文件读进来；没变的不重读 ----------
     def files(self, base):
@@ -221,7 +227,7 @@ class Lib:
         s = re.sub(r"\[([^\]]*)\]\((?:https?|obsidian)[^)]*\)", r"\1", s)
         return re.sub(r"\*\*|__|`", "", s).strip()
 
-    def index(self, base):
+    def index(self, base, dirs=None):
         fs = self.files(base)
         v, chs, tasks, docs, figs, nums = self.values(fs), {}, [], [], [], []
         sett = front(fs.get("7_系统/设置.md", ("", 0))[0])[0].get("项目路径", "")
@@ -278,6 +284,7 @@ class Lib:
                 o = chs.setdefault(c, {})
                 a = re.search(r"^> \[!abstract\][^\n]*\n((?:>.*\n?)+)", body, re.M)
                 o.update({"c": c, "p": rel, "title": fm.get("title", ""), "stage": fm.get("stage", ""), "due": fm.get("due", ""), "pages": fm.get("pages", ""), "gist": self.clean(re.sub(r"^>\s?", "", a.group(1), flags=re.M).replace("\n", " "), v) if a else "", "t": t})
+        self.results(base, figs, chs, local, dirs or {}, fs)
         fr = fs.get("1_框架/论文框架.md", ("", 0))[0]
         q = re.search(r"\[!abstract\] 总问题\n((?:>.*\n?)+)", fr)
         no = self.nos(chs)
@@ -287,6 +294,95 @@ class Lib:
         dec = [[self.clean(x, v) for x in r] for r in re.findall(r"^\|\s*(\d{4}-\d\d-\d\d)\s*\|\s*(.+?)\s*\|\s*(.+?)\s*\|\s*$", fs.get("1_框架/决策记录.md", ("", 0))[0], re.M)]
         return {"dir": str(base), "ch": sorted(chs.values(), key=lambda o: o.get("c") or 9), "figs": figs, "nums": nums, "tasks": tasks, "docs": docs, "dec": dec, "link": link, "frame": self.blocks(fr, v),
                 "q": self.clean(re.sub(r"^>\s?", "", q.group(1), flags=re.M).split("\n")[0], v) if q else "", "t": max([t for _, t in fs.values()] or [0]), "local": sett}
+
+    # ---------- 结果图：有结果的才列 ----------
+    def results(self, base, figs, chs, local, dirs, fs):
+        """登记过的图，有图片或已有内容的标 has，只有计划的不标，界面上不列。
+        没登记的结果图直接从本地读：章节文件夹和附件里的图，以及对应论文的本地文件夹 figures 里的图。"""
+        used, text = {f["img"] for f in figs if f["img"]}, "\n".join(s for s, _ in fs.values())
+        mine = {os.path.normcase(str(local / f["local"])) for f in figs if local and f["local"]}
+        found = {}
+        for c, o in chs.items():
+            if not c:
+                continue
+            reg, l = [f for f in figs if f["c"] == c], []
+            own = os.path.normcase(str((base / o["p"]).parent)) + os.sep if o.get("p") else None
+            at = os.path.normcase(str(base / "7_系统" / "附件" / ("第%s章" % c)))
+            for n, p in self.pics.items():
+                x = os.path.normcase(str(p))
+                up = x.startswith(at + os.sep)
+                si = x.startswith(at + "附图" + os.sep)
+                if n not in used and (up or si or own and x.startswith(own)) and "[[%s" % n not in text:
+                    l.append((p, si or "附图" in n, ""))
+            # 登记的图说不清来自哪个本地文件时，不再读论文文件夹，免得同一张图列两次
+            if dirs.get(c) and not any(f["img"] and not f["local"] for f in reg):
+                for p, si in self.plots(dirs[c]):
+                    if os.path.normcase(str(p)) not in mine and not (si and any(f["si"] for f in reg)):
+                        l.append((p, si, str(p)))
+            ids = {f["id"] for f in reg}
+            for p, si, loc in sorted(l, key=lambda x: [int(y) if y.isdigit() else y.lower() for y in re.split(r"(\d+)", x[0].name)]):
+                k = re.sub(r"^第\d+章", "", re.sub(r"[\s_]+", "", p.stem))
+                f = next((f for f in reg if not f["img"] and not f["new"] and not f.get("src") and re.match(re.escape(f["id"].replace(" ", "")) + r"(?!\d)", k)), None)
+                if f:                                               # 文件名就是登记的图号，归到那一条
+                    f.update(src=1, v=self.ms(p))
+                    if f["state"] in FSTATE[:2]:                     # 图已经有了
+                        f["state"] = "已出图"
+                else:
+                    n, i = p.stem, 2
+                    while n in ids:
+                        n, i = "%s (%d)" % (p.stem, i), i + 1
+                    ids.add(n)
+                    f = {"c": c, "id": n, "state": "", "pub": "", "img": "", "local": "", "si": si, "t": "", "p": "", "v": self.ms(p), "new": 0, "src": 1, "auto": 1}
+                    figs.append(f)
+                f["file"] = loc
+                found[(c, f["id"])] = p
+        for f in figs:
+            f["has"] = bool(f["img"] or f["new"] or f.get("src") or f["state"] in FSTATE[2:])
+        self.found = found
+
+    @staticmethod
+    def plots(d):
+        """论文文件夹里的结果图：[(文件, 是不是附图)]。一张图一个文件夹时，取和文件夹同名的那张。"""
+        o = []
+        try:
+            for top in (x for x in sorted(d.iterdir()) if x.is_dir() and x.name.lower() in FDIR):
+                part = {x.name.lower(): x for x in top.iterdir() if x.is_dir()}
+                main = part.get("main") or part.get("正文图")
+                sup = [part[k] for k in ("supplementary", "supp", "附图") if k in part]
+                for r, si in [(main or top, False)] + [(x, True) for x in sup]:
+                    for x in sorted(r.iterdir()):
+                        if x.is_file() and x.suffix.lower() in PIC:
+                            o.append((x, si))
+                        elif x.is_dir() and x not in sup and x.name[0] != ".":
+                            a = sorted((y for y in x.iterdir() if y.is_file() and y.suffix.lower() in PIC), key=lambda y: PIC.index(y.suffix.lower()))
+                            o += [(y, si) for y in ([y for y in a if y.stem.lower() == x.name.lower()][:1] or a)]
+        except OSError:
+            pass
+        return o
+
+    def seen(self, base, c, fid, dirs):
+        """直接从本地列出来的那张图。只给列过的，不按路径取。"""
+        if (c, fid) not in self.found:
+            self.index(base, dirs)
+        p = self.found.get((c, fid))
+        if not p or not p.is_file():
+            raise Missing("本地未找到此图")
+        return p
+
+    def addpic(self, base, c, name, src):
+        """新增一张结果图：放进这一章的附件文件夹，不用登记。"""
+        if c not in self.where(base):
+            raise Missing("论文库没有这一章")
+        b, e = src.read_bytes(), src.suffix.lower()
+        real(b, e)
+        stem = re.sub(r'[\\/:*?"<>|#^\[\]\x00-\x1f]+', " ", re.sub(r"\.\w+$", "", str(name or ""))).strip(" .")[:80] or "结果图"
+        self.files(base)
+        d, n, i = base / "7_系统" / "附件" / ("第%s章" % c), stem + e, 2
+        while n.lower() in {x.lower() for x in self.pics} or (d / n).exists():
+            n, i = "%s (%d)%s" % (stem, i, e), i + 1
+        d.mkdir(parents=True, exist_ok=True)
+        put(d / n, b)
+        return {"img": str(d / n), "bak": "", "note": "", "md5": hashlib.md5(b).hexdigest()}
 
     @staticmethod
     def nos(chs):
@@ -852,8 +948,7 @@ class Lib:
         f, loc = self.fig(base, c, fid)
         src = src or self.fresh(base, c, fid)
         b, e = src.read_bytes(), src.suffix.lower()
-        if e not in PIC or not (b[:8] == b"\x89PNG\r\n\x1a\n" or b[:3] == b"\xff\xd8\xff" or b[:4] == b"RIFF" and b[8:12] == b"WEBP"):
-            raise Missing("仅支持 PNG、JPG、WebP 图片")
+        real(b, e)
         note = inside(base, f["p"])
         with self.lock:
             s = note.read_bytes().decode("utf-8")
@@ -890,7 +985,7 @@ class Lib:
 
     def unswap(self, base, u, keep):
         """撤销换图：只在换上的那张还没再变过时，放回原来的。"""
-        dst, note = Path(u["img"]), inside(base, u["p"])
+        dst, note = Path(u["img"]), inside(base, u["p"]) if u.get("p") else None
         with self.lock:
             if not dst.is_file() or hashlib.md5(dst.read_bytes()).hexdigest() != u["md5"]:
                 raise Missing("图片已再次更换，未撤销")
