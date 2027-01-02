@@ -23,8 +23,10 @@ const ME=()=>({硕士:'硕士生',博士:'博士生'})[by('papers',theThesis())?
 const days=()=>{const o={};for(const m of S.act)for(const[d,v]of Object.entries(m.d||{}))o[m.id+'-'+d]=v;return o};
 const activeDays=()=>new Set([...Object.keys(days()),...S.log.map(l=>l.date),...['snips','res','learn','memos'].flatMap(c=>S[c].filter(x=>x.at).map(x=>iso(new Date(x.at)))),...S.meets.map(m=>m.date),...Object.keys(reads())]);
 const last=()=>[...S.briefs].sort((a,b)=>b.id.localeCompare(a.id))[0];
-function toast(t,undo){clearTimeout(tt);const e=$('toast'),h=['fv','dlg'].map($).find(x=>x.open)||document.body;if(e.parentNode!==h)h.append(e);e.firstElementChild.textContent=t;e.lastElementChild.hidden=!undo;e.lastElementChild.onclick=()=>{e.hidden=true;save(undo)};e.hidden=false;tt=setTimeout(()=>e.hidden=true,9000)}
-async function save(f){if(!db){toast('存储未连接，请稍后重试');return false}try{await f();return true}catch(e){toast(e?.code==='offline'?e.message:'保存失败，请重试');return false}}
+function toast(t,undo){clearTimeout(tt);const e=$('toast'),h=['fv','dlg'].map($).find(x=>x.open)||document.body;if(e.parentNode!==h)h.append(e);e.firstElementChild.textContent=t;const b=e.children[1];b.hidden=!undo;b.onclick=()=>{e.hidden=true;save(undo)};ops?.toastUndo(undo);e.hidden=false;toastHold(e.matches(':hover'))}
+/* 鼠标停在提示上时不消失 */
+let ops=null;const toastHold=on=>{clearTimeout(tt);if(!on)tt=setTimeout(()=>$('toast').hidden=true,9000)};
+async function save(f){ops?.saved();if(!db){toast('存储未连接，请稍后重试');return false}try{await f();return true}catch(e){toast(e?.code==='offline'?e.message:'保存失败，请重试');return false}}
 const doc=(c,id)=>db.doc(c+'/'+id);
 
 /* ---------- 自动扫描 ---------- */
@@ -320,6 +322,7 @@ const IC={send:'<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',grip:'<circle cx=
  left:'<path d="m15 18-6-6 6-6"/>',
  right:'<path d="m9 18 6-6-6-6"/>',
  down:'<path d="m6 9 6 6 6-6"/>',
+ copy:'<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/>',sel:'<rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/>',wmax:'<rect width="14" height="14" x="5" y="5" rx="2"/>',wmin:'<rect width="11" height="11" x="4" y="9" rx="2"/><path d="M9 9V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-3"/>',
  x:'<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
  more:'<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
  star:'<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.12 2.12 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.12 2.12 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.12 2.12 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.12 2.12 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.12 2.12 0 0 0 1.597-1.16z"/>',
@@ -1032,7 +1035,7 @@ function helpPage(){const T=[],h=hlp?md(hlp.replace(/^#\s.*\n/,'')).replace(/<h4
  return head('help','使用说明','<button data-hpo>打开这个文件</button>')+`<div class="hpw"><nav class="hpt" aria-label="目录">${T.map((t,i)=>`<button data-jump="hp-${i+1}">${t}</button>`).join('')}</nav><article class="card md hpx">${h}</article></div>`}
 
 /* ---------- 外框：左边的目录、左下角的菜单、右边的 AI ---------- */
-const VER='1.9.1',PGS=[...NAV.map(n=>n[0]),'set','help'];
+const VER='1.9.2',PGS=[...NAV.map(n=>n[0]),'set','help'];
 /* 目录里每个模块下面的分页，和页面顶上的分页是同一套 */
 const SUBN={study:[['papers','论文与项目'],['tasks','计划'],['marks','日历与时间线'],['ch','论文正文'],['files','文件与代码']],thes:[['sum','总览'],['frame','框架'],['ch','章节'],['doc','资料'],['plan','计划'],['box','收集箱']],meet:[['log','每次讨论'],['all','全部意见']],lit:[['lib','文献库'],['week','每周阅读'],['tag','标签与关键词'],['know','知识积累']],write:[['snip','写作素材'],['ob','Obsidian 笔记']],stat:[['num','总览'],['day','每日记录'],['week','每周复盘'],['rep','报告']]};
 const nvx=ls.get('nvx',{}),nvOn=k=>nvx[k]??k===page,subOf=k=>k==='thes'&&!(zCur()&&isTh(zCur()))?[]:SUBN[k]||[];
@@ -1187,7 +1190,9 @@ const gList=(p,k,l)=>`<ul class="tgs">${l.map((x,i)=>`<li class="${x.ok?'ok':''}
 const gSec=(t,l,h)=>`<section><h3>${t}${l.length?`<span>${l.filter(x=>x.ok).length} / ${l.length}</span>`:''}</h3>${h||'<p class="soft">未填写</p>'}</section>`;
 function goalCard(p){const G=goalOf(p),s=sgOf(p);return`<div class="card" id="pg"><div class="h"><h2>目标</h2><button class="lk" data-gd="${esc(p.id)}">修改</button></div>${gSec('阶段性目标',s,s.length?gList(p,'sgk',s):'')}${gSec('最终目标',G.tg,(G.goal?`<p class="goal">${esc(G.goal)}</p>`:'')+(G.tg.length?gList(p,'tgk',G.tg):''))}${p.due?`<p class="soft">计划 ${cn(p.due)} 完成</p>`:''}</div>`}
 let gd=null;
-function gdOpen(id){const p=by('papers',id),G=goalOf(p);if(!p)return;const c=l=>l.map(x=>({...x}));gd={id,goal:G.goal,sg:c(sgOf(p)),tg:c(G.tg)};form=null;open=null;$('dh').textContent='目标';tgtDraw();if(!$('dlg').open)$('dlg').showModal()}
+function gdOpen(id){const p=by('papers',id),G=goalOf(p);if(!p)return;const c=l=>l.map(x=>({...x}));gd={id,goal:G.goal,sg:c(sgOf(p)),tg:c(G.tg)};form=null;open=null;$('dh').textContent='目标';tgtDraw();gd.was=gdStr(gd);if(!$('dlg').open)$('dlg').showModal()}
+const gdStr=g=>JSON.stringify([g.goal,g.sg,g.tg]);
+function gdShut(){const g=gd;gd=null;if(!g||gdStr(g)===g.was)return;toast('修改未保存，已放弃',async()=>{gd=g;form=null;open=null;$('dh').textContent='目标';tgtDraw();$('dlg').showModal()})}
 const gdRows=k=>`<ul class="gdl">${[...gd[k],{t:''}].map((x,i)=>`<li><input data-gi="${k}.${i}" value="${esc(x.t)}" maxlength="80" autocomplete="off" placeholder="${i<gd[k].length?'':'新增一条'}" aria-label="${k==='sg'?'阶段性目标':'完成标准'}第 ${i+1} 条">${i<gd[k].length?xb(`data-gx="${k}.${i}"`,'删除'):''}</li>`).join('')}</ul>`;
 function tgtDraw(at){const p=by('papers',gd.id),S0=SGS[pkOf(p)],n=Math.max(p.stage||0,0),c=[...S0[n]||[],...S0[n+1]||[]].filter(t=>!gd.sg.some(x=>x.t.trim()===t)).slice(0,4);
  $('db').innerHTML=`<div class="gdb"><section><h3>阶段性目标</h3>${gdRows('sg')}${c.length?`<div class="gdc">${c.map(t=>`<button type="button" class="chip" data-gc="${esc(t)}">${ico('plus')}${esc(t)}</button>`).join('')}</div>`:''}</section><section><h3>最终目标</h3><textarea id="gdg" rows="2" aria-label="最终目标" placeholder="一句话">${esc(gd.goal)}</textarea>${gdRows('tg')}</section><div class="row end"><button type="button" class="go" id="gds">保存</button></div></div>`;
@@ -1674,7 +1679,7 @@ function litHeat(){const T=today(),m=lit.m||T.slice(0,7),ld=iso(new Date(+m.slic
 function litTags(){const l=tagN(litList(1)),t=l.slice(0,8),mx=t[0]?.[1]||1;return`<div class="card ltags"><div class="h"><div><h2>标签统计</h2></div>${go('lit:tag','查看全部')}</div>${t.length?`<ul>${t.map(([x,n])=>`<li class="t${tagC(x)} ${lit.tag.toLowerCase()===x.toLowerCase()?'on':''}">${tchip(x)}<b>${n}</b><i><u style="width:${(n/mx*100).toFixed(1)}%"></u></i></li>`).join('')}</ul>`:'<p class="soft emp">暂无标签。</p>'}</div>`}
 const litLib=()=>`<div class="card ltc">${litBar()}<div id="ltb">${litTable()}</div></div><div class="lbot">${litHeat()}<div id="lts">${litTags()}</div></div>`;
 const litTop=()=>`<input id="lq" type="search" value="${esc(lit.q)}" aria-label="搜索文献" placeholder="搜索标题、作者、期刊或关键词"><div class="lim"><button class="go" data-li="menu" aria-haspopup="menu" aria-expanded="${lit.menu==='imp'}">${ico('plus')}导入文献</button>${lit.menu==='imp'?`<div class="lmn" role="menu"><button data-li="sync">从 Zotero 更新</button><button data-li="file">从文件导入<small>支持 RIS、BibTeX，保存到 Zotero</small></button><button data-li="open">打开 Zotero<small>PDF 请拖入 Zotero</small></button></div>`:''}</div><input type="file" id="lfile" accept=".ris,.bib,.bibtex,.enw,.nbib,.txt" hidden>`;
-const litDrawer=()=>litOf(lit.id)?`<aside class="ldr" aria-label="文献详情"><div class="ldh"><span>文献详情</span>${xb('data-lx0="1"')}</div><article class="pane" id="lp" data-k="${lit.id}">${litPane()}</article></aside>`:'';
+const litDrawer=()=>litOf(lit.id)?`<aside class="ldr" aria-label="文献详情"><div class="lgrip" role="separator" aria-orientation="vertical" aria-label="拖动调整宽度，双击恢复默认"></div><div class="ldh"><span>文献详情</span>${xb('data-lx0="1"')}</div><article class="pane" id="lp" data-k="${lit.id}">${litPane()}</article></aside>`:'';
 const litRe=()=>{if($('ltb')){$('ltb').innerHTML=litTable();$('lts').innerHTML=litTags()}};
 const setSt=async(k,v,many)=>{const o=litOf(k),m=mark(o);return setLit(k,{st:v,...(v==='done'&&!many&&litSt(o)!=='done'?{rd:[...new Set([...(m.rd||[]),today()])].slice(-80)}:{})})};
 async function pickSt(k,v){const o=litOf(k),was=by('lit',k)?strip(by('lit',k)):null;if(await setSt(k,v))toast(`“${cut(o.title,24)}”：${FST[v]}`,()=>was?doc('lit',k).set(was):doc('lit',k).delete())}
@@ -2121,7 +2126,7 @@ function draw(){
  if(page==='memo'||page==='learn')memoFit();document.body.dataset.page=page;plpDraw();wlDraw();topBar();
  p.className=page==='write'&&tab.write==='ob'&&granted||page==='thes'&&tab.thes==='doc'&&zd.v==='note'&&TH.d&&isTh(zCur()||{})?'wide':'';$('tip').hidden=true;
  if(page==='diary'){readOb();readTpl()}if(page==='stat'||page==='home')readObW();if(aiOn)aiDraw();if(page==='thes')loadTh();if(page==='help'&&!hlp)loadHelp();if(page==='lit'&&tab.lit==='tag')skyOn();
- if(open)dlg();light();gdDraw()}
+ if(open)dlg();light();gdDraw();ops?.step();ops?.paint()}
 /* 定位：滚到那条信息，亮一下 */
 let mk={q:'',t:0};function light(first){if(Date.now()>mk.t)return;const e=document.querySelector(`#p-${page} ${mk.q}`),c=e?.tagName==='DETAILS'?e:e?.closest('[data-nid],.card')||e;if(!c)return;c.classList.add('flash');if(first)c.scrollIntoView({block:'center',behavior:'smooth'})}
 const locate=q=>{if(!q)return;if(page==='thes'&&isTh(zCur()||{})){const k=ZTL.find(([x])=>x.test(q))?.[1];if(k&&k!==tab.thes){tab.thes=k;if(k==='doc')zd.v='fig';draw()}}if(page==='study'&&tab.study==='papers'||page==='thes'&&!isTh(zCur()||{})){const k=PTL.find(([x])=>x.test(q))?.[1];if(k&&k!==ptb){ptb=k;draw()}}document.querySelectorAll('.flash').forEach(x=>x.classList.remove('flash'));const me=mk={q,t:Date.now()+2600};setTimeout(()=>{const e=document.querySelector(q);if(e?.tagName==='DETAILS')e.open=true;light(true)},40);setTimeout(()=>mk===me&&document.querySelectorAll('.flash').forEach(x=>x.classList.remove('flash')),2700)};
@@ -2242,7 +2247,7 @@ async function fvOpen(p,w='',pg=0,name=''){if(!await fvLeave())return;let i;try{
 function fvShut(){if(!fv)return;fv.ed?.close();fv.off?.();fv=null;$('fvp').replaceChildren();$('fve').replaceChildren();$('fvt').hidden=true}
 async function fvClose(){if(!await fvLeave())return;fvShut();$('fv').close()}
 function fvHead(){const o=fv;if(!o)return;const k=fvL.indexOf(o.p),two=fvTwo(o),z=fvZoom(o);
- $('fvh').innerHTML=`<div class="fvn"><h2 id="fvn" tabindex="-1" title="${esc(o.i.abs)}">${esc(o.name)}</h2>${o.dirty?'<i class="fvd" title="未保存" role="img" aria-label="未保存"></i>':''}<small>${o.w?'':esc(fvDir(o.p).split('/').join(' / '))}</small></div><div class="fvc">${two?seg('fvm',o.mode,{see:two,edit:fvCan(o)?'编辑':'原文'}):''}${z?`<div class="fvz"><button class="ib" data-fvc="out" aria-label="缩小" title="缩小">${ico('minus')}</button><button data-fvc="fit" title="适合窗口">${o.z?Math.round(o.z*100)+'%':'适合窗口'}</button><button class="ib" data-fvc="in" aria-label="放大" title="放大">${ico('plus')}</button></div>`:''}${o.n?`<span class="fvpg">${o.at||1} / ${o.n}</span>`:''}</div><div class="fva">${fvL.length>1&&k>=0?`<button class="ib" data-fvc="prev" ${k?'':'disabled'} aria-label="上一个文件" title="上一个文件">${ico('left')}</button><button class="ib" data-fvc="next" ${k<fvL.length-1?'':'disabled'} aria-label="下一个文件" title="下一个文件">${ico('right')}</button>`:''}${fvCan(o)?`<button class="go" data-fvc="save" title="${keyT('保存（Ctrl+S）')}" ${o.dirty&&!o.busy?'':'disabled'}>${o.busy?'保存中…':'保存'}</button>`:`<button data-fvc="sys">用默认程序打开</button>`}<button class="ib" data-fvc="menu" aria-label="更多" title="更多" aria-haspopup="true" aria-expanded="${!!o.menu}">${ico('more')}</button><button class="ib" data-fvc="x" aria-label="关闭" title="关闭">${ico('x')}</button>${o.menu?`<div class="fvmn" role="menu">${[fvCan(o)&&['sys','用默认程序打开'],['with','选择打开方式'],['show','在文件夹中显示'],['path','复制路径'],o.i.kind==='text'&&o.mode==='edit'&&['wrap',ls.get('fvwrap',true)?'取消自动换行':'自动换行'],!o.w&&['name','重命名'],!o.w&&['del',keyT('移到回收站')]].filter(Boolean).map(([v,t])=>`<button role="menuitem" data-fvc="${v}">${t}</button>`).join('')}</div>`:''}</div>`}
+ $('fvh').innerHTML=`<div class="fvn"><h2 id="fvn" tabindex="-1" title="${esc(o.i.abs)}">${esc(o.name)}</h2>${o.dirty?'<i class="fvd" title="未保存" role="img" aria-label="未保存"></i>':''}<small>${o.w?'':esc(fvDir(o.p).split('/').join(' / '))}</small></div><div class="fvc">${two?seg('fvm',o.mode,{see:two,edit:fvCan(o)?'编辑':'原文'}):''}${z?`<div class="fvz"><button class="ib" data-fvc="out" aria-label="缩小" title="缩小">${ico('minus')}</button><button data-fvc="fit" title="适合窗口">${o.z?Math.round(o.z*100)+'%':'适合窗口'}</button><button class="ib" data-fvc="in" aria-label="放大" title="放大">${ico('plus')}</button></div>`:''}${o.n?`<span class="fvpg">${o.at||1} / ${o.n}</span>`:''}</div><div class="fva">${fvL.length>1&&k>=0?`<button class="ib" data-fvc="prev" ${k?'':'disabled'} aria-label="上一个文件" title="上一个文件">${ico('left')}</button><button class="ib" data-fvc="next" ${k<fvL.length-1?'':'disabled'} aria-label="下一个文件" title="下一个文件">${ico('right')}</button>`:''}${fvCan(o)?`<button class="go" data-fvc="save" title="${keyT('保存（Ctrl+S）')}" ${o.dirty&&!o.busy?'':'disabled'}>${o.busy?'保存中…':'保存'}</button>`:`<button data-fvc="sys">用默认程序打开</button>`}<button class="ib" data-fvc="menu" aria-label="更多" title="更多" aria-haspopup="true" aria-expanded="${!!o.menu}">${ico('more')}</button>${innerWidth>760?`<button class="ib" data-fvc="max" aria-label="${fvMax?.max?'还原':'最大化'}" title="${fvMax?.max?'还原':'最大化'}">${ico(fvMax?.max?'wmin':'wmax')}</button>`:''}<button class="ib" data-fvc="x" aria-label="关闭" title="关闭">${ico('x')}</button>${o.menu?`<div class="fvmn" role="menu">${[fvCan(o)&&['sys','用默认程序打开'],['with','选择打开方式'],['show','在文件夹中显示'],['path','复制路径'],o.i.kind==='text'&&o.mode==='edit'&&['wrap',ls.get('fvwrap',true)?'取消自动换行':'自动换行'],!o.w&&['name','重命名'],!o.w&&['del',keyT('移到回收站')]].filter(Boolean).map(([v,t])=>`<button role="menuitem" data-fvc="${v}">${t}</button>`).join('')}</div>`:''}</div>`}
 function fvBar(){const o=fv,e=$('fvt');if(!o)return;const b=(k,t,c='')=>`<button data-fvc="${k}" class="${c}">${t}</button>`;
  e.innerHTML=fvAsk?`<span>有未保存的修改</span>${b('keep','保存','go')}${b('drop','不保存')}${b('stay','返回')}`:o.bar==='changed'?`<span>此文件已被其他软件修改</span>${b('load','载入最新内容')}${b('force','保存当前内容')}`:o.bar==='name'?`<input id="fvnm" aria-label="文件名" maxlength="200" value="${esc(o.i.name)}">${b('named','确定','go')}${b('unbar','取消')}`:o.bar==='del'?`<span>将“${esc(cut(o.i.name,60))}”${keyT('移到回收站')}？</span>${b('gone',keyT('移到回收站'),'go')}${b('unbar','取消')}`:o.i.cut?'<span>文件较大，仅显示开头部分，不能修改</span>':'';e.hidden=!e.innerHTML;
  if(o.bar==='name'&&!fvAsk){const i=$('fvnm'),d=o.i.name.lastIndexOf('.');i.focus();i.setSelectionRange(0,d>0?d:i.value.length)}}
@@ -2287,11 +2292,11 @@ async function fvPdf(o,B){const[J,b]=await Promise.all([import('/pdfjs/pdf.min.m
 async function fvSave(force){const o=fv;if(!o?.ed||!fvCan(o)||o.busy||!force&&!fvDirty())return true;o.busy=true;fvHead();const text=o.ed.text(),p=o.p;let ok=false;try{const r=await dt.fsave({path:p,text,sig:o.i.sig,force:!!force});ok=true;o.was=text;o.i.sig=r.sig;o.i.t=r.t;o.i.s=r.s;o.i.text=text;o.bar='';o.ch=true;fvSet(p,r);
   toast('已保存',async()=>{try{const u=await dt.fsave({path:p,text:r.old,sig:r.sig});fvSet(p,u);if(fv?.p===p&&!fvDirty())await fvLoad();toast('已撤销')}catch(e){toast(e.code==='changed'?'文件已再次修改，无法撤销':e.message)}})}catch(e){if(e.code==='changed')o.bar='changed';else toast(e.message)}
  o.busy=false;if(fv===o){fvDirty();fvHead();fvBar()}return ok}
-let fvCh=false;const fvSet=(p,r)=>{const f=allF?.find(f=>f.p===p);if(f){f.t=r.t;f.s=r.s}fvCh=true};
+let fvMax=null,fvCh=false;const fvSet=(p,r)=>{const f=allF?.find(f=>f.p===p);if(f){f.t=r.t;f.s=r.s}fvCh=true};
 async function fvLoad(){const o=fv;if(!o)return;const y=$('fvp').scrollTop,i=await dt.fview(o.p,o.w,o.i.i||0);if(fv!==o)return;const m=o.mode,z=o.z;fvShut();fv={...o,i,z,mode:i.kind===o.i.kind?m:i.kind==='text'?'edit':'see',ed:null,off:null,bar:'',dirty:false,busy:false,look:false,n:0};await fvDraw();$('fvp').scrollTop=y}
 async function fvDo(k){const o=fv;if(!o)return;if(k!=='menu'&&o.menu){o.menu=false;fvHead()}
  if(k==='menu'){o.menu=!o.menu;fvHead();return void(o.menu&&$('fvh').querySelector('.fvmn button').focus())}
- if(k==='x')return fvClose();if(k==='save')return fvSave();if(k==='in'||k==='out')return fvZ(k==='in'?1.25:.8);if(k==='fit')return fvZ(0);
+ if(k==='x')return fvClose();if(k==='max')return fvMax?.toggle();if(k==='save')return fvSave();if(k==='in'||k==='out')return fvZ(k==='in'?1.25:.8);if(k==='fit')return fvZ(0);
  if(k==='prev'||k==='next'){const p=fvL[fvL.indexOf(o.p)+(k==='next'?1:-1)];return p&&fvOpen(p)}
  if(k==='sys'||k==='with'||k==='show'){if(k==='sys'&&fvDirty()&&!await fvSave())return;return dt.open(o.p,k==='sys'?'':k,o.w).catch(e=>toast(e.message))}
  if(k==='path')return navigator.clipboard.writeText(o.i.abs).then(()=>toast('已复制'),()=>toast('复制失败，请重试'));
@@ -2416,7 +2421,20 @@ document.addEventListener('submit',async e=>{
  if(f.className==='tnf'){const i=f.querySelector('input');return tagAdd(f.closest('.tgb').dataset.k,i.value)}if(f.className==='tef'){const i=f.querySelector('input');return tagRen(f.closest('.tgb').dataset.k,i.dataset.old,i.value)}
  if(f.id==='af')return ask($('aq').value.trim());
 });
-$('dlg').close=function(){open=null;form=null;HTMLDialogElement.prototype.close.call(this)};$('dc').onclick=()=>$('dlg').close();$('dlg').onclose=()=>{if($('toast').parentNode===$('dlg'))document.body.append($('toast'));open=null;form=null;gd=null;ad=null;tr=null;$('dlg').classList.remove('wd');efShut();frShut()};$('dlg').addEventListener('click',e=>{if(e.target===$('dlg')&&!ad)$('dlg').close()});
+/* 关窗口时当场收尾，不等 close 事件：关掉马上又打开别的，事件晚到会把新窗口的内容清掉 */
+const dlgEnd=()=>{if($('toast').parentNode===$('dlg'))document.body.append($('toast'));open=null;form=null;ad=null;tr=null;$('dlg').classList.remove('wd');efShut();frShut();gdShut()};
+$('dlg').close=function(){if(!this.open)return;HTMLDialogElement.prototype.close.call(this);dlgEnd()};$('dc').onclick=()=>$('dlg').close();$('dlg').onclose=()=>{$('dlg').open||dlgEnd()};$('dlg').addEventListener('cancel',e=>{if(e.target===$('dlg')){e.preventDefault();$('dlg').close()}});
+/* 点窗口外面：没改过就关，改过就留着并晃一下 */
+const dlgDirty=()=>!!ad||!!gd&&gdStr(gd)!==gd.was||!!efW&&efW.f===$('ef')&&efVal(efW.f,efW.form)!==efW.was||!!frDirty();
+$('dlg').addEventListener('click',e=>{if(e.target!==$('dlg'))return;if(dlgDirty())Win.shake($('dlg'));else $('dlg').close()});
+addEventListener('beforeunload',e=>{if($('dlg').open&&!fr&&dlgDirty())e.preventDefault()});
+{const mx=(b,on)=>{const t=on?'还原':'最大化';b.innerHTML=ico(on?'wmin':'wmax');b.title=t;b.setAttribute('aria-label',t);b.setAttribute('aria-pressed',on)};
+ const W=Win.add($('dlg'),{head:$('dlg').querySelector('.h'),min:()=>fr?[560,360]:[380,240],on:v=>mx($('dmx'),v),kind:()=>fr?'content':$('db').querySelector('.zbg,.zcp')?'figure':ad?'ai':open?'section':form?.c||$('dh').textContent.replace(/^(新增|修改)/,'').slice(0,12)});
+ $('dmx').onclick=()=>W.toggle();new MutationObserver(W.sync).observe($('dh'),{childList:true,characterData:true,subtree:true});
+ const F=Win.add($('fv'),{head:$('fvh'),min:()=>[520,320],kind:()=>'file',on:()=>fvHead()});fvMax=F}
+/* 关掉窗口后焦点回到刚才那一条 */
+{let k='';const o=$('dlg').showModal;$('dlg').showModal=function(){k=document.activeElement?.closest?.('#main')?document.activeElement.dataset.edit||'':'';$('db').scrollTop=0;o.call(this)};
+ $('dlg').addEventListener('close',()=>{const q=k;k='';if(q)setTimeout(()=>{if(!$('dlg').open&&(!document.activeElement||document.activeElement===document.body))document.querySelector(`#p-${page} [data-edit="${CSS.escape(q)}"]`)?.focus({preventScroll:true})},80)})}
 
 /* ---------- 写报告 ---------- */
 const RK={week:['本周周报',6,'周报，分“本周进展”“关键结果”“问题与风险”“下周计划”，一页以内'],boss:['给导师的汇报',13,'给导师看的简短汇报，先说结论和现状，再列需要导师拿主意的问题（最多三个，每个给出我的倾向），最后是接下来的安排，400 字以内，语气得体'],month:['本月总结',30,'月度总结，分“这个月推进了什么”“和论文整体的关系”“下个月的重点”']};
@@ -2560,5 +2578,30 @@ const start=async()=>{
  let first=false;const kick=()=>{fillSecs();thSoon();olSoon();clearTimeout(noT);if(got.sections)noT=setTimeout(()=>fixNo().catch(()=>{}),1200);if(!first&&got.act&&got.sections&&got.briefs&&cfgIn){first=true;if(granted)doScan(false)}};
  for(const c of Object.keys(S)){const q=c==='log'?db.collection(c).orderBy('date','desc').limit(5000):db.collection(c).limit(1e5);q.onSnapshot(s=>{S[c]=s.docs.map(d=>({...d.data(),id:d.id}));if(c==='lit')rdays=null;if(c==='notes'){noteIds=new Set(S.notes.map(n=>n.id));S.notes=S.notes.filter(n=>n.status!=='gone')}if(c==='papers'||c==='sections'){S.papers=S.papers.filter(p=>!p.vir);if(S.sections.some(s=>!s.pj)&&!S.papers.some(p=>p.kind==='学位论文'))S.papers.push({...THESIS,vir:1})}if(['papers','sections','marks','tasks'].includes(c))stSync();if(!s.metadata.fromCache)got[c]=1;draw();kick()},bad)}
  db.doc('meta/cfg').onSnapshot(s=>{if(s.exists)cfg={...DEF,...s.data()};if(!s.metadata.fromCache)cfgIn=true;draw();kick()},bad)};
+/* ---------- 全局操作（win.js） ---------- */
+/* 文献详情的宽度也能拖 */
+document.body.style.setProperty('--lw',ls.get('lw',600)+'px');
+document.addEventListener('pointerdown',e=>{const g=e.target.closest?.('.lgrip');if(!g||e.button)return;e.preventDefault();const r=g.parentElement.getBoundingClientRect().right;let w=0;g.setPointerCapture(e.pointerId);document.body.classList.add('rz');
+ g.onpointermove=q=>{w=Math.round(Math.max(380,Math.min(r-60,r-q.clientX)));document.body.style.setProperty('--lw',w+'px')};g.onpointerup=g.onpointercancel=()=>{g.onpointermove=null;document.body.classList.remove('rz');if(w)ls.set('lw',w)}});
+document.addEventListener('dblclick',e=>{if(e.target.closest?.('.lgrip')){ls.set('lw',600);document.body.style.setProperty('--lw','600px')}});
+/* 图片放大以后按住拖动，双击在适合窗口和原始大小之间切换 */
+$('fvp').addEventListener('pointerdown',e=>{const B=$('fvp');if(e.button||!['k-img','k-tiff','k-text'].includes(B.className)||!e.target.matches('img,canvas')||B.scrollWidth<=B.clientWidth&&B.scrollHeight<=B.clientHeight)return;e.preventDefault();const x=e.clientX+B.scrollLeft,y=e.clientY+B.scrollTop;B.setPointerCapture(e.pointerId);B.style.cursor='grabbing';
+ B.onpointermove=q=>{B.scrollLeft=x-q.clientX;B.scrollTop=y-q.clientY};B.onpointerup=B.onpointercancel=()=>{B.onpointermove=null;B.style.cursor=''}});
+$('fvp').addEventListener('dblclick',e=>{if(!fv||!e.target.matches('img,canvas')||!['k-img','k-tiff'].includes($('fvp').className))return;e.preventDefault();fv.z?fvZ(0):fvZ(1/(fv.s||1))});
+$('tx').onclick=()=>{$('toast').hidden=true};
+/* 一次处理多项任务，一次撤销 */
+async function manyDo(k,ids,v){const l=ids.map(i=>by('tasks',i)).filter(t=>t&&(k==='del'||k==='re'?k==='del'||t.done:!t.done)),was=l.map(t=>[t.id,strip(t)]),lg=l.map(t=>by('log','t-'+t.id)).filter(Boolean).map(x=>[x.id,strip(x)]);if(!l.length)return;
+ const plan=k==='plan'?l.filter(t=>!(v==='d'&&t.due&&t.due<today())):l;if(!plan.length)return toast('所选任务的截止日期已过');
+ if(!await save(async()=>{for(const t of plan){if(k==='del')await doc('tasks',t.id).delete();else if(k==='done')await doneTask(t.id,1);else if(k==='re'){await doc('tasks',t.id).update({done:false,doneOn:''});if(by('log','t-'+t.id))await doc('log','t-'+t.id).delete()}else await doc('tasks',t.id).update(plSet(v))}}))return;
+ const n=plan.length>1?`${plan.length} 项任务`:`“${cut(plan[0].text,20)}”`;toast(k==='plan'?`${n}已安排到${PL[v]}`:n+{del:'已删除',done:'已完成',re:'已重新打开'}[k],async()=>{for(const[i,o]of was){await doc('tasks',i).set(o);if(k==='done'&&!lg.some(x=>x[0]==='t-'+i)&&by('log','t-'+i))await doc('log','t-'+i).delete()}if(k!=='done')for(const[i,o]of lg)if(!by('log',i))await doc('log',i).set(o)})}
+ops=Ops({MAC,ico,by,save,toast,keyT,hold:toastHold,many:manyDo,plans:()=>Object.entries(PL),menu:(el,l,f)=>smOpen(el,l,f),shut:()=>smShut(),menuOn:()=>sm?.el||cal||null,
+ state:()=>{const t=tab[page],s={page,t,pj,zj,chp,fpj,ptb,zv:zd.v,zp:zd.p,lit:lit.id,mf:mt.f,mr:mt.r};return{...s,k:[page,t,page==='study'?t==='papers'?[curP()?.id,ptb]:t==='ch'?chp:t==='files'?fpj:0:page==='thes'?[zCur()?.id,isTh(zCur()||{})?0:ptb,t==='doc'?[zd.v,zd.p]:0]:page==='lit'?lit.id:page==='meet'?[mt.f,mt.r]:0]}},
+ restore:s=>{if(s.t)tab[s.page]=s.t;({pj,zj,chp,fpj,ptb}=s);ls.set('pj',pj);zd.v=s.zv;zd.p=s.zp;mt.f=s.mf;mt.r=s.mr;lit.id=s.lit;nav(s.page)},
+ item:id=>by(id.slice(0,id.indexOf('/')),id.slice(id.indexOf('/')+1)),text:id=>{const o=by(id.slice(0,id.indexOf('/')),id.slice(id.indexOf('/')+1));return String(o?.text||o?.title||o?.name||'')},
+ copy:t=>navigator.clipboard.writeText(t).then(()=>toast('已复制'),()=>toast('复制失败，请重试')),
+ litMenu:k=>{const o=litOf(k);if(!o)return[];const a=o.pdf.find(p=>p.here);return[['查看详情','lit',()=>openLit(k)],...(a?[['打开 PDF','file',()=>cfg.pdf==='app'?fvOpen(a.key,'z',0):dt.paper(a.key,'pdf').catch(e=>toast(e.message))]]:[]),['在 Zotero 中查看','web',()=>dt.paper(k,'select').catch(e=>toast(e.message))],['复制标题','copy',()=>navigator.clipboard.writeText(o.title||'').then(()=>toast('已复制'))]]},
+ fileMenu:p=>{const o=(how,w)=>dt.open(p,how,w).catch(e=>toast(e.message));return[['预览','file',()=>fvOpen(p)],['用默认程序打开','fwd',()=>o('')],['在文件夹中显示','folder',()=>o('show')]]},
+ record:()=>{if(page!=='home')nav('home');$('rct')?.focus()},module:i=>NAV[i]&&nav(NAV[i][0]),
+ dialog:(t,h)=>{form=null;open=null;$('dh').textContent=t;$('db').innerHTML=h;if(!$('dlg').open)$('dlg').showModal();$('dh').focus()}});
 draw();start();
 }
